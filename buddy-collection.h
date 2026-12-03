@@ -346,24 +346,6 @@ static void chevron(unsigned *fb, int cx, int cy, col c) { /* the arrow of a row
             blend(&fb[y * W + x], c, sat(0.5f - d));
         }
 }
-static void text_small(unsigned *fb, int x, int y, const char *s, col c) { /* the font at 4/5, for a quieter line */
-    const float k = 0.8f;
-    float xf = (float)x;
-    for (; *s; ++s) {
-        if (*s < 32 || *s > 126) continue;
-        int n = *s - 32, w = font_adv[n], dw = (int)((float)w * k + 0.99f), dh = (int)((float)FONT_H * k + 0.99f), x0 = (int)(xf + 0.5f);
-        const unsigned char *g = font_px + font_off[n];
-        for (int dy = 0; dy < dh; ++dy)
-            for (int dx = 0; dx < dw; ++dx) {
-                float sx = clampf(((float)dx + 0.5f) / k - 0.5f, 0, (float)(w - 1)), sy = clampf(((float)dy + 0.5f) / k - 0.5f, 0, (float)(FONT_H - 1));
-                int ix = (int)sx, iy = (int)sy, jx = ix + 1 < w ? ix + 1 : ix, jy = iy + 1 < FONT_H ? iy + 1 : iy;
-                float fx = sx - (float)ix, fy = sy - (float)iy;
-                float a = mixf(mixf(g[iy * w + ix], g[iy * w + jx], fx), mixf(g[jy * w + ix], g[jy * w + jx], fx), fy) * (1 / 255.0f);
-                if (x0 + dx >= 0 && x0 + dx < W && y + dy >= 0 && y + dy < H) blend(&fb[(y + dy) * W + x0 + dx], c, a);
-            }
-        xf += (float)w * k;
-    }
-}
 static void info_icon(unsigned *fb, int cx, int cy, col c) { /* an italic i in a circle */
     for (int y = cy - 11; y <= cy + 11; ++y)
         for (int x = cx - 11; x <= cx + 11; ++x) {
@@ -373,24 +355,21 @@ static void info_icon(unsigned *fb, int cx, int cy, col c) { /* an italic i in a
             blend(&fb[y * W + x], c, sat(0.5f - d));
         }
 }
-/* An on/off row's switch as Q2 Pod's flat pages draw it: a pill of two halves, Off and On, the one that holds
- * lit; under Classic, as its settings lists, just the value on the right. */
+/* An on/off row's switch as Q2 Pod's own settings rows have it: a small pill, grey, its white knob to the right when
+ * on and to the left when off; under Classic, as its lists, just the value on the right. */
+#define SW_W 48
+#define SW_H 24
 static void draw_switch(unsigned *fb, const pcol *c, int x, int cy, int on, int sel) {
-    const char *name[2] = { "Off", "On" };
     if (pop.style == POP_CLASSIC) {
-        text(fb, x + 104 - text_w(name[on]), cy - FONT_H / 2, name[on], sel ? c->ontext : c->text);
+        const char *v = on ? "On" : "Off";
+        text(fb, x + SW_W - text_w(v), cy - FONT_H / 2, v, sel ? c->ontext : c->text);
         return;
     }
-    int over = pop.style == POP_MODERN && sel; /* on Modern's pick colour the pill is drawn the other way round */
-    col rest = over ? cmix(pop.pick, pop.pick_text, 0.25f) : cmix(c->bg, c->text, 0.18f);
-    col lit = over ? pop.pick_text : c->accent;
-    col dark = C(.05f, .07f, .12f), white = C(1, 1, 1);
-    col ink = lit.r * .3f + lit.g * .59f + lit.b * .11f > 0.6f ? dark : white; /* on the lit half */
-    col quiet = over ? pop.pick_text : c->soft;
-    rrect(fb, x, cy - 16, 104, 32, 16, &rest, 1, 1);
-    rrect(fb, on ? x + 52 : x, cy - 16, 52, 32, 16, &lit, 1, 1);
-    text(fb, x + (52 - text_w(name[0])) / 2, cy - FONT_H / 2, name[0], on ? quiet : ink);
-    text(fb, x + 52 + (52 - text_w(name[1])) / 2, cy - FONT_H / 2, name[1], on ? ink : quiet);
+    int over = pop.style == POP_MODERN && sel; /* on Modern's pick colour the pill is a shade of its ink */
+    col track = over ? cmix(pop.pick, pop.pick_text, on ? 0.5f : 0.25f) : cmix(c->bg, c->text, on ? 0.42f : 0.2f);
+    col knob = C(1, 1, 1);
+    rrect(fb, x, cy - SW_H / 2, SW_W, SW_H, SW_H / 2, &track, 1, 1);
+    rrect(fb, on ? x + SW_W - SW_H + 2 : x + 2, cy - SW_H / 2 + 2, SW_H - 4, SW_H - 4, (SW_H - 4) / 2, &knob, 1, 1);
 }
 static void page_hilite(unsigned *fb, const pcol *c, int ry) { /* the chosen row, as the pop-up's style does it */
     if (pop.style == POP_CLASSIC) rrect(fb, 0, ry, W, PG_ROW, 0, pop.band, POP_ROW, 1);
@@ -429,13 +408,13 @@ static void draw_main(const buddy *b, unsigned *fb, const pcol *c) {
         col ink = sel ? c->ontext : c->text;
         if (sel) page_hilite(fb, c, ry);
         int info = i == R_BOOTINFO || i == R_LOCKINFO; /* Read me: the information sign before it */
-        if (info) { /* quieter than the rest: smaller, and greyed */
+        if (info) { /* Read me: the information sign before it, greyed */
             ink = sel ? cmix(c->ontext, c->accent, 0.35f) : c->soft;
             info_icon(fb, PG_X + 9, cy, ink);
-            text_small(fb, PG_X + 26, cy - (int)((float)FONT_H * 0.4f), row_label[i], ink);
+            pop_text(fb, PG_X + 26, ry + (PG_ROW - FONT_H) / 2, row_label[i], ink);
         } else
             pop_text(fb, PG_X, ry + (PG_ROW - FONT_H) / 2, row_label[i], ink);
-        if (row_switch[i]) draw_switch(fb, c, W - PG_X + 6 - 104, cy, i == R_MASTER ? cl.on : i == R_BOOT ? cl.boot : cl.lock, sel);
+        if (row_switch[i]) draw_switch(fb, c, W - 26 - SW_W, cy, i == R_MASTER ? cl.on : i == R_BOOT ? cl.boot : cl.lock, sel);
         else {
             chevron(fb, W - PG_X - 4, cy, ink);
             if (i == R_SELECT) {
