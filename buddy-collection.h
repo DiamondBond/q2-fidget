@@ -373,12 +373,24 @@ static void info_icon(unsigned *fb, int cx, int cy, col c) { /* an italic i in a
             blend(&fb[y * W + x], c, sat(0.5f - d));
         }
 }
+/* An on/off row's switch as Q2 Pod's flat pages draw it: a pill of two halves, Off and On, the one that holds
+ * lit; under Classic, as its settings lists, just the value on the right. */
 static void draw_switch(unsigned *fb, const pcol *c, int x, int cy, int on, int sel) {
-    int over = pop.style == POP_MODERN && sel; /* on Modern's pick colour the switch is drawn the other way round */
-    col track = on ? (over ? c->ontext : c->accent) : over ? cmix(pop.pick, pop.pick_text, 0.35f) : cmix(c->bg, c->text, 0.3f);
-    col knob = on && over ? c->accent : C(1, 1, 1);
-    rrect(fb, x, cy - 12, 46, 24, 12, &track, 1, 1);
-    rrect(fb, x + (on ? 26 : 2), cy - 10, 20, 20, 10, &knob, 1, 1);
+    const char *name[2] = { "Off", "On" };
+    if (pop.style == POP_CLASSIC) {
+        text(fb, x + 104 - text_w(name[on]), cy - FONT_H / 2, name[on], sel ? c->ontext : c->text);
+        return;
+    }
+    int over = pop.style == POP_MODERN && sel; /* on Modern's pick colour the pill is drawn the other way round */
+    col rest = over ? cmix(pop.pick, pop.pick_text, 0.25f) : cmix(c->bg, c->text, 0.18f);
+    col lit = over ? pop.pick_text : c->accent;
+    col dark = C(.05f, .07f, .12f), white = C(1, 1, 1);
+    col ink = lit.r * .3f + lit.g * .59f + lit.b * .11f > 0.6f ? dark : white; /* on the lit half */
+    col quiet = over ? pop.pick_text : c->soft;
+    rrect(fb, x, cy - 16, 104, 32, 16, &rest, 1, 1);
+    rrect(fb, on ? x + 52 : x, cy - 16, 52, 32, 16, &lit, 1, 1);
+    text(fb, x + (52 - text_w(name[0])) / 2, cy - FONT_H / 2, name[0], on ? quiet : ink);
+    text(fb, x + 52 + (52 - text_w(name[1])) / 2, cy - FONT_H / 2, name[1], on ? ink : quiet);
 }
 static void page_hilite(unsigned *fb, const pcol *c, int ry) { /* the chosen row, as the pop-up's style does it */
     if (pop.style == POP_CLASSIC) rrect(fb, 0, ry, W, PG_ROW, 0, pop.band, POP_ROW, 1);
@@ -423,7 +435,7 @@ static void draw_main(const buddy *b, unsigned *fb, const pcol *c) {
             text_small(fb, PG_X + 26, cy - (int)((float)FONT_H * 0.4f), row_label[i], ink);
         } else
             pop_text(fb, PG_X, ry + (PG_ROW - FONT_H) / 2, row_label[i], ink);
-        if (row_switch[i]) draw_switch(fb, c, W - PG_X - 46, cy, i == R_MASTER ? cl.on : i == R_BOOT ? cl.boot : cl.lock, sel);
+        if (row_switch[i]) draw_switch(fb, c, W - PG_X + 6 - 104, cy, i == R_MASTER ? cl.on : i == R_BOOT ? cl.boot : cl.lock, sel);
         else {
             chevron(fb, W - PG_X - 4, cy, ink);
             if (i == R_SELECT) {
