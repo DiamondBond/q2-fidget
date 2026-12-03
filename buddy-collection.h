@@ -32,7 +32,7 @@ static const char *const note_text[2] = {
 
 enum { PG_NONE, PG_MAIN, PG_TEXT, PG_GALLERY };
 enum { R_MASTER, R_SELECT, R_BOOT, R_BOOTINFO, R_LOCK, R_LOCKINFO, PG_ROWS };
-static const char *const row_label[PG_ROWS] = { "Buddy Sets", "Select Buddy", "Set Boot-logo", "Read me", "Set Lock screen", "Read me" };
+static const char *const row_label[PG_ROWS] = { "Buddy Sets", "Select Buddy", "Set Boot Logo", "Read me", "Set Lock Screen", "Read me" };
 static const int row_switch[PG_ROWS] = { 1, 0, 1, 0, 1, 0 }; /* a switch, else a row with an arrow */
 
 #define MENU6_ROWS 6 /* Continue, Colour, Tamagotchi, Pet, Buddy Sets, Quit */
@@ -40,6 +40,7 @@ static const int row_switch[PG_ROWS] = { 1, 0, 1, 0, 1, 0 }; /* a switch, else a
 #define PG_ROW 40
 #define PG_X 50      /* clear of the glass's rounded corners */
 #define LINE_H (FONT_H + 6)
+#define DIALOG_TEXT "Open Lock Screen Settings and manually select the new wallpaper to activate it."
 #define THUMB 84     /* a preview, drawn this square, in a cell of CELL_G */
 #define CELL_G 92
 #define GX ((W - 3 * CELL_G) / 2)
@@ -50,6 +51,7 @@ static struct {
     int page, sel, down;            /* the page, its row, the row a touch went down on, plus 1 */
     int note, scroll, ty, sc0, moved; /* the text page: which, its first line, a drag */
     int gsel, gdown;                /* the gallery's pick, the cell a touch went down on, plus 1 */
+    int dialog;                     /* the lock screen's small window is up */
     float wheel, toast_t;
     int on, boot, lock, cur, dirty; /* the switches, the buddy applied (-1 none), settings to keep */
     char toast[64], fdir[200], sdroot[200];
@@ -191,7 +193,7 @@ static void toast(const char *s) {
 /* Buddy i's sheet as buddy.png (and shown now), its boot-logo and its lock screen, as parts say */
 static void coll_apply(buddy *b, int i, int parts) {
     char s[230], d[230];
-    int miss = 0, fail = 0, r;
+    int miss = 0, fail = 0, r, lock_ok = 0;
     if (parts & A_SHEET) {
         fs_mkdir(cl.fdir);
         r = fs_copy(pj(s, cl.fdir, "collection/buddies/", bud_names[i], ".png"), sheet_path);
@@ -212,12 +214,13 @@ static void coll_apply(buddy *b, int i, int parts) {
         fs_mkdir(pj(d, cl.sdroot, "lockscreenimage", "", ""));
         lock_prune(pj(d, cl.sdroot, "lockscreenimage/", "", ""));
         r = fs_copy(pj(s, cl.fdir, "collection/lock-screens/", bud_names[i], ".jpg"), pj(d, cl.sdroot, "lockscreenimage/buddy-lockscreen.jpg", "", ""));
-        miss += r == 1, fail += r == 2;
+        miss += r == 1, fail += r == 2, lock_ok = !r;
     }
     if (miss) return toast("File missing");
     if (fail) return toast("Can't write to the card");
     put(put(cl.toast, "Applied: "), bud_names[i]);
     cl.toast_t = 2.4f;
+    if (lock_ok) cl.dialog = 1; /* the Q2 still has to be told to use it */
 }
 static void coll_toggle(buddy *b, int row) {
     int *f = row == R_MASTER ? &cl.on : row == R_BOOT ? &cl.boot : &cl.lock;
@@ -228,7 +231,7 @@ static void coll_toggle(buddy *b, int row) {
     coll_apply(b, cl.cur, row == R_MASTER ? A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0) : row == R_BOOT ? A_BOOT : A_LOCK);
 }
 
-/* ---- the previews: PNGs, RGB or RGBA at 8 bits, up to 256 px, boxed down to THUMB ---- */
+/* ---- the previews: PNGs, RGB or RGBA at 8 bits, up to 512 px, boxed down to THUMB, premultiplied ---- */
 
 static unsigned thumbs[NBUD][THUMB * THUMB];
 static unsigned char thumb_ok[NBUD];
@@ -251,7 +254,7 @@ static const char *prev_load(const char *path, unsigned *out) {
         if (is4(t, "IHDR")) {
             if (len != 13) return bad;
             unsigned uw = be32(d), uh = be32(d + 4);
-            if (uw < 1 || uw > 256 || uh < 1 || uh > 256) return "preview is over 256 px";
+            if (uw < 1 || uw > 512 || uh < 1 || uh > 512) return "preview is over 512 px";
             if (d[8] != 8 || (d[9] != 2 && d[9] != 6) || d[12]) return "preview must be 8-bit RGB, not interlaced";
             w = (int)uw, h = (int)uh, ch = d[9] == 2 ? 3 : 4;
         } else if (!ch) return bad; /* IHDR comes first */
@@ -276,14 +279,15 @@ static const char *prev_load(const char *path, unsigned *out) {
             int x0 = tx * w / THUMB, x1 = (tx + 1) * w / THUMB, y0 = ty * h / THUMB, y1 = (ty + 1) * h / THUMB;
             if (x1 <= x0) x1 = x0 + 1;
             if (y1 <= y0) y1 = y0 + 1;
-            unsigned sum[3] = { 0, 0, 0 }, cnt = 0;
+            unsigned sum[3] = { 0, 0, 0 }, asum = 0, cnt = 0;
             for (int y = y0; y < y1; ++y)
                 for (int x = x0; x < x1; ++x, ++cnt) {
                     const unsigned char *q = sheet_raw + (long)y * row + 1 + (long)x * ch;
                     unsigned a = ch == 4 ? q[3] : 255u;
                     for (int k = 0; k < 3; ++k) sum[k] += q[k] * a / 255;
+                    asum += a;
                 }
-            out[ty * THUMB + tx] = 0xff000000u | sum[0] / cnt << 16 | sum[1] / cnt << 8 | sum[2] / cnt;
+            out[ty * THUMB + tx] = asum / cnt << 24 | sum[0] / cnt << 16 | sum[1] / cnt << 8 | sum[2] / cnt;
         }
     return 0;
 }
@@ -318,6 +322,9 @@ static void wrap_text(const char *s, int maxw) {
     }
 }
 static int text_vis(void) { return (H - PG_HEAD - 12) / LINE_H; }
+static int pg_x(void) { /* where a row's label starts: Classic's 20, Modern's 33, Minimal's beside its dot */
+    return pop.style == POP_CLASSIC ? 20 : pop.style == POP_MODERN ? 33 : PG_X;
+}
 static void text_clamp(void) {
     int most = wl_cnt - text_vis();
     cl.scroll = cl.scroll > most ? most : cl.scroll;
@@ -355,8 +362,8 @@ static void info_icon(unsigned *fb, int cx, int cy, col c) { /* an italic i in a
             blend(&fb[y * W + x], c, sat(0.5f - d));
         }
 }
-/* An on/off row's switch as Q2 Pod's own settings rows have it: a small pill, grey, its white knob to the right when
- * on and to the left when off; under Classic, as its lists, just the value on the right. */
+/* An on/off row's switch as Q2 Pod's own settings rows have it: a small pill, its white knob to the right when
+ * on, in the theme's accent, and to the left when off, grey; under Classic, as its lists, just the value on the right. */
 #define SW_W 48
 #define SW_H 24
 static void draw_switch(unsigned *fb, const pcol *c, int x, int cy, int on, int sel) {
@@ -365,15 +372,18 @@ static void draw_switch(unsigned *fb, const pcol *c, int x, int cy, int on, int 
         text(fb, x + SW_W - text_w(v), cy - FONT_H / 2, v, sel ? c->ontext : c->text);
         return;
     }
-    int over = pop.style == POP_MODERN && sel; /* on Modern's pick colour the pill is a shade of its ink */
-    col track = over ? cmix(pop.pick, pop.pick_text, on ? 0.5f : 0.25f) : cmix(c->bg, c->text, on ? 0.42f : 0.2f);
+    int over = pop.style == POP_MODERN && sel; /* on Modern's pick colour the pill is lightened, to show */
+    col track = on ? (over ? cmix(pop.pick, C(1, 1, 1), 0.4f) : c->accent) : over ? cmix(pop.pick, pop.pick_text, 0.25f) : cmix(c->bg, c->text, 0.2f);
     col knob = C(1, 1, 1);
     rrect(fb, x, cy - SW_H / 2, SW_W, SW_H, SW_H / 2, &track, 1, 1);
     rrect(fb, on ? x + SW_W - SW_H + 2 : x + 2, cy - SW_H / 2 + 2, SW_H - 4, SW_H - 4, (SW_H - 4) / 2, &knob, 1, 1);
 }
 static void page_hilite(unsigned *fb, const pcol *c, int ry) { /* the chosen row, as the pop-up's style does it */
-    if (pop.style == POP_CLASSIC) rrect(fb, 0, ry, W, PG_ROW, 0, pop.band, POP_ROW, 1);
-    else if (pop.style == POP_MODERN) rrect(fb, 12, ry + 2, W - 24, PG_ROW - 4, 8, &pop.pick, 1, 1);
+    if (pop.style == POP_CLASSIC) { /* the band's 32 rows stretched down the row, so its gradient stays soft */
+        col fill[PG_ROW];
+        for (int i = 0; i < PG_ROW; ++i) fill[i] = pop.band[i * POP_ROW / PG_ROW];
+        rrect(fb, 0, ry, W, PG_ROW, 0, fill, PG_ROW, 1);
+    } else if (pop.style == POP_MODERN) rrect(fb, 8, ry + 2, W - 16, PG_ROW - 4, (PG_ROW - 4) / 2, &pop.pick, 1, 1);
     else if (pop.style == POP_MINIMAL) rrect(fb, 32, ry + (PG_ROW - 6) / 2, 6, 6, 3, &pop.pick, 1, 1);
     else {
         col hl = cmix(c->bg, c->accent, 0.2f);
@@ -390,7 +400,15 @@ static void page_head(unsigned *fb, const pcol *c, const palette *P, const char 
         }
     unsigned line = pack(pop.style ? pop.frame : c->soft);
     for (int x = 0; x < W; ++x) fb[(PG_HEAD - 1) * W + x] = line;
-    pop_text(fb, (W - pop_w(title)) / 2, (PG_HEAD - FONT_H) / 2, title, pop.style ? pop.title : P->glow);
+    if (pop.style == POP_MODERN) { /* as its pages: a back arrow, then the title */
+        for (int y = 0; y < PG_HEAD; ++y)
+            for (int x = 22; x < 46; ++x) {
+                float fx = (float)x + 0.5f - 34, fy = (float)y + 0.5f - (float)(PG_HEAD - 1) / 2;
+                blend(&fb[y * W + x], pop.title, sat(0.5f - (minf(seg(fx, fy, 3, -7, -3, 0), seg(fx, fy, -3, 0, 3, 7)) - 1.4f)));
+            }
+        pop_text(fb, 56, (PG_HEAD - FONT_H) / 2, title, pop.title);
+    } else
+        pop_text(fb, (W - pop_w(title)) / 2, (PG_HEAD - FONT_H) / 2, title, pop.style ? pop.title : P->glow);
 }
 static void draw_toast(unsigned *fb, const pcol *c) { /* over the title's strip, so no row is hidden */
     if (cl.toast_t <= 0) return;
@@ -406,22 +424,23 @@ static void draw_main(const buddy *b, unsigned *fb, const pcol *c) {
     for (int i = 0; i < PG_ROWS; ++i) {
         int ry = PG_HEAD + i * PG_ROW, sel = i == cl.sel, cy = ry + PG_ROW / 2;
         col ink = sel ? c->ontext : c->text;
+        int lx = pg_x(), info = i == R_BOOTINFO || i == R_LOCKINFO;
         if (sel) page_hilite(fb, c, ry);
-        int info = i == R_BOOTINFO || i == R_LOCKINFO; /* Read me: the information sign before it */
         if (info) { /* Read me: the information sign before it, greyed */
             ink = sel ? cmix(c->ontext, c->accent, 0.35f) : c->soft;
-            info_icon(fb, PG_X + 9, cy, ink);
-            pop_text(fb, PG_X + 26, ry + (PG_ROW - FONT_H) / 2, row_label[i], ink);
+            info_icon(fb, lx + 9, cy, ink);
+            pop_text(fb, lx + 26, ry + (PG_ROW - FONT_H) / 2, row_label[i], ink);
         } else
-            pop_text(fb, PG_X, ry + (PG_ROW - FONT_H) / 2, row_label[i], ink);
+            pop_text(fb, lx, ry + (PG_ROW - FONT_H) / 2, row_label[i], ink);
         if (row_switch[i]) draw_switch(fb, c, W - 26 - SW_W, cy, i == R_MASTER ? cl.on : i == R_BOOT ? cl.boot : cl.lock, sel);
         else {
-            chevron(fb, W - PG_X - 4, cy, ink);
+            if (pop.style != POP_CLASSIC || sel) chevron(fb, W - PG_X - 4, cy, ink); /* Classic's arrow shows on the chosen row only */
             if (i == R_SELECT) {
                 char v[24];
                 if (cl.cur >= 0) put(v, bud_names[cl.cur]);
                 else put(v, "None");
-                text(fb, W - PG_X - 20 - text_w(v), ry + (PG_ROW - FONT_H) / 2, v, sel ? c->ontext : c->soft);
+                int end = pop.style == POP_CLASSIC && !sel ? W - 25 : W - PG_X - 20; /* beside the arrow, or at the edge where Classic has none */
+                text(fb, end - text_w(v), ry + (PG_ROW - FONT_H) / 2, v, sel ? c->ontext : c->soft);
             }
         }
     }
@@ -435,20 +454,23 @@ static void draw_text(const buddy *b, unsigned *fb, const pcol *c) {
         int k = cl.scroll + i, n = wl_n[k] < 95 ? wl_n[k] : 95;
         for (int j = 0; j < n; ++j) ln[j] = s[wl_a[k] + j];
         ln[n] = 0;
-        text(fb, PG_X, PG_HEAD + 8 + i * LINE_H, ln, c->text);
+        text(fb, pg_x(), PG_HEAD + 8 + i * LINE_H, ln, c->text);
     }
     if (wl_cnt > vis) { /* where it is in the note */
         int top = PG_HEAD + 8, span = vis * LINE_H, bar = span * vis / wl_cnt, at = (span - bar) * cl.scroll / (wl_cnt - vis);
         rrect(fb, W - 22, top + at, 3, bar < 8 ? 8 : bar, 1.5f, &c->soft, 1, 1);
     }
 }
-static void blit_round(unsigned *fb, int x0, int y0, const unsigned *src) { /* a preview, its corners rounded */
+static void blit_round(unsigned *fb, int x0, int y0, const unsigned *src) { /* a preview, its corners rounded, its own clear kept */
     const float r = 9, hw = THUMB * 0.5f;
     for (int y = 0; y < THUMB; ++y)
         for (int x = 0; x < THUMB; ++x) {
+            unsigned p = src[y * THUMB + x];
             float qx = absf((float)x + 0.5f - hw) - hw + r, qy = absf((float)y + 0.5f - hw) - hw + r;
-            float a = sat(0.5f - (len(maxf(qx, 0), maxf(qy, 0)) + minf(maxf(qx, qy), 0) - r));
-            if (a > 0) blend(&fb[(y0 + y) * W + x0 + x], unpack(src[y * THUMB + x]), a);
+            float cov = sat(0.5f - (len(maxf(qx, 0), maxf(qy, 0)) + minf(maxf(qx, qy), 0) - r)), a = (float)(p >> 24) * (1 / 255.0f);
+            if (a <= 0 || cov <= 0) continue;
+            col u = unpack(p); /* premultiplied: divide the cover back out */
+            blend(&fb[(y0 + y) * W + x0 + x], C(u.r / a, u.g / a, u.b / a), a * cov);
         }
 }
 static void draw_gallery(const buddy *b, unsigned *fb, const pcol *c) {
@@ -494,7 +516,28 @@ static void draw_menu6(const buddy *b, unsigned *fb) {
         rows_in_box(fb, rows, MENU6_ROWS, top, b->sel, P, in);
         ink = cmul(b->sel == 4 ? P->glow : C(.667f, .667f, .667f), in);
     }
-    chevron(fb, MENU_X + MENU_W - 24, top + 4 * menu_row_h() + menu_row_h() / 2, ink);
+    if (pop.style != POP_CLASSIC || b->sel == 4) /* Classic's arrow shows on the chosen row only */
+        chevron(fb, MENU_X + MENU_W - 24, top + 4 * menu_row_h() + menu_row_h() / 2, ink);
+}
+/* The lock screen's small window: the message in the pop-up's box, over the page dimmed, and OK chosen */
+static void draw_dialog(unsigned *fb, const palette *P) {
+    char lines[6][64];
+    const char *rows[7];
+    int n = 0;
+    wrap_text(DIALOG_TEXT, MENU_W - 40);
+    for (int i = 0; i < wl_cnt && n < 6; ++i, ++n) {
+        int k = wl_n[i] < 63 ? wl_n[i] : 63;
+        for (int j = 0; j < k; ++j) lines[n][j] = DIALOG_TEXT[wl_a[i] + j];
+        lines[n][k] = 0, rows[n] = lines[n];
+    }
+    rows[n++] = "OK";
+    dim(fb, 0.55f);
+    int y = (H - menu_h(n)) / 2;
+    if (pop.style) pop_box(fb, "Lock Screen", rows, n, y, n - 1, 1);
+    else {
+        draw_box(fb, P, MENU_X, y, MENU_W, menu_h(n), 1);
+        rows_in_box(fb, rows, n, y + menu_top(), n - 1, P, 1);
+    }
 }
 static void coll_render(const buddy *b, unsigned *fb) {
     if (!cl.page) {
@@ -509,12 +552,13 @@ static void coll_render(const buddy *b, unsigned *fb) {
     else if (cl.page == PG_TEXT) draw_text(b, fb, &c);
     else draw_gallery(b, fb, &c);
     draw_toast(fb, &c);
+    if (cl.dialog) draw_dialog(fb, &pals[b->pal]);
 }
 
 /* ---- input ---- */
 
 static void page_back(buddy *b) {
-    cl.down = cl.gdown = 0, cl.wheel = 0;
+    cl.down = cl.gdown = 0, cl.wheel = 0, cl.dialog = 0;
     if (cl.page != PG_MAIN) {
         cl.page = PG_MAIN;
         return;
@@ -524,7 +568,7 @@ static void page_back(buddy *b) {
 }
 static void text_open(int note) {
     cl.page = PG_TEXT, cl.note = note, cl.scroll = 0, cl.wheel = 0;
-    wrap_text(note_text[note], W - 2 * PG_X);
+    wrap_text(note_text[note], W - pg_x() - 36);
 }
 static void gallery_open(void) {
     cl.page = PG_GALLERY, cl.gsel = cl.cur >= 0 ? cl.cur : 0, cl.gdown = 0, cl.wheel = 0;
@@ -557,6 +601,10 @@ static int gcell(int x, int y) { /* the gallery's cell at a touch, else -1 */
 }
 static void page_input(buddy *b, char kind, char what, int x, int y) {
     int up = what == 'u', ret = kind == 'k' && up && x == KEY_RETURN, centre = kind == 'k' && up && x == KEY_CENTER;
+    if (cl.dialog) { /* the small window takes the next press, or tap, and nothing else */
+        if (ret || centre || (kind == 't' && up)) cl.dialog = 0, cl.down = cl.gdown = 0;
+        return;
+    }
     if (ret) return page_back(b);
     if (cl.page == PG_TEXT) {
         if (centre) return page_back(b);
