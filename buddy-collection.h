@@ -11,7 +11,7 @@
  * The card's root is the folder above .fidget. */
 
 #define NBUD 9
-static const char *const bud_names[NBUD] = { "Alien", "Bear", "Capy", "Cat-Girl", "Dino", "Lion", "Pink-Girl", "Robot", "Tiger" };
+static const char *const bud_names[NBUD] = { "Alien", "Bear", "Blossom", "Capy", "Dino", "Kitten", "Lion", "Robot", "Tiger" }; /* shown, and the files' names */
 
 /* The notes, as the zip's IMPORTANT.txt files have them */
 static const char *const note_title[2] = { "Read me", "Read me" };
@@ -181,11 +181,6 @@ static void coll_save(void) {
 
 /* ---- applying a buddy ---- */
 
-static char *put_name(char *e, const char *n) { /* Cat-Girl as Cat Girl */
-    for (; *n; ++n) *e++ = *n == '-' ? ' ' : *n;
-    *e = 0;
-    return e;
-}
 static void toast(const char *s) {
     put(cl.toast, s);
     cl.toast_t = 2.4f;
@@ -221,7 +216,7 @@ static void coll_apply(buddy *b, int i, int parts) {
     }
     if (miss) return toast("File missing");
     if (fail) return toast("Can't write to the card");
-    put_name(put(cl.toast, "Applied: "), bud_names[i]);
+    put(put(cl.toast, "Applied: "), bud_names[i]);
     cl.toast_t = 2.4f;
 }
 static void coll_toggle(buddy *b, int row) {
@@ -351,12 +346,30 @@ static void chevron(unsigned *fb, int cx, int cy, col c) { /* the arrow of a row
             blend(&fb[y * W + x], c, sat(0.5f - d));
         }
 }
+static void text_small(unsigned *fb, int x, int y, const char *s, col c) { /* the font at 4/5, for a quieter line */
+    const float k = 0.8f;
+    float xf = (float)x;
+    for (; *s; ++s) {
+        if (*s < 32 || *s > 126) continue;
+        int n = *s - 32, w = font_adv[n], dw = (int)((float)w * k + 0.99f), dh = (int)((float)FONT_H * k + 0.99f), x0 = (int)(xf + 0.5f);
+        const unsigned char *g = font_px + font_off[n];
+        for (int dy = 0; dy < dh; ++dy)
+            for (int dx = 0; dx < dw; ++dx) {
+                float sx = clampf(((float)dx + 0.5f) / k - 0.5f, 0, (float)(w - 1)), sy = clampf(((float)dy + 0.5f) / k - 0.5f, 0, (float)(FONT_H - 1));
+                int ix = (int)sx, iy = (int)sy, jx = ix + 1 < w ? ix + 1 : ix, jy = iy + 1 < FONT_H ? iy + 1 : iy;
+                float fx = sx - (float)ix, fy = sy - (float)iy;
+                float a = mixf(mixf(g[iy * w + ix], g[iy * w + jx], fx), mixf(g[jy * w + ix], g[jy * w + jx], fx), fy) * (1 / 255.0f);
+                if (x0 + dx >= 0 && x0 + dx < W && y + dy >= 0 && y + dy < H) blend(&fb[(y + dy) * W + x0 + dx], c, a);
+            }
+        xf += (float)w * k;
+    }
+}
 static void info_icon(unsigned *fb, int cx, int cy, col c) { /* an italic i in a circle */
     for (int y = cy - 11; y <= cy + 11; ++y)
         for (int x = cx - 11; x <= cx + 11; ++x) {
             if (x < 0 || y < 0 || x >= W || y >= H) continue;
             float fx = (float)x + 0.5f - (float)cx, fy = (float)y + 0.5f - (float)cy;
-            float d = minf(absf(len(fx, fy) - 9.5f) - 1.2f, minf(seg(fx, fy, -1.8f, 5, 1, -2.5f) - 1.3f, len(fx - 2, fy + 5.5f) - 1.6f));
+            float d = minf(absf(len(fx, fy) - 8.0f) - 1.0f, minf(seg(fx, fy, -1.2f, 3.2f, 0.7f, -1.5f) - 0.9f, len(fx - 1.4f, fy + 3.5f) - 1.2f));
             blend(&fb[y * W + x], c, sat(0.5f - d));
         }
 }
@@ -404,14 +417,18 @@ static void draw_main(const buddy *b, unsigned *fb, const pcol *c) {
         col ink = sel ? c->ontext : c->text;
         if (sel) page_hilite(fb, c, ry);
         int info = i == R_BOOTINFO || i == R_LOCKINFO; /* Read me: the information sign before it */
-        if (info) info_icon(fb, PG_X + 11, cy, ink);
-        pop_text(fb, PG_X + (info ? 30 : 0), ry + (PG_ROW - FONT_H) / 2, row_label[i], ink);
+        if (info) { /* quieter than the rest: smaller, and greyed */
+            ink = sel ? cmix(c->ontext, c->accent, 0.35f) : c->soft;
+            info_icon(fb, PG_X + 9, cy, ink);
+            text_small(fb, PG_X + 26, cy - (int)((float)FONT_H * 0.4f), row_label[i], ink);
+        } else
+            pop_text(fb, PG_X, ry + (PG_ROW - FONT_H) / 2, row_label[i], ink);
         if (row_switch[i]) draw_switch(fb, c, W - PG_X - 46, cy, i == R_MASTER ? cl.on : i == R_BOOT ? cl.boot : cl.lock, sel);
         else {
             chevron(fb, W - PG_X - 4, cy, ink);
             if (i == R_SELECT) {
                 char v[24];
-                if (cl.cur >= 0) put_name(v, bud_names[cl.cur]);
+                if (cl.cur >= 0) put(v, bud_names[cl.cur]);
                 else put(v, "None");
                 text(fb, W - PG_X - 20 - text_w(v), ry + (PG_ROW - FONT_H) / 2, v, sel ? c->ontext : c->soft);
             }
@@ -445,7 +462,7 @@ static void blit_round(unsigned *fb, int x0, int y0, const unsigned *src) { /* a
 }
 static void draw_gallery(const buddy *b, unsigned *fb, const pcol *c) {
     char title[32];
-    put_name(title, bud_names[cl.gsel]);
+    put(title, bud_names[cl.gsel]);
     page_head(fb, c, &pals[b->pal], title);
     for (int i = 0; i < NBUD; ++i) {
         int tx = GX + i % 3 * CELL_G + 4, ty = PG_HEAD + i / 3 * CELL_G + 4;
@@ -454,7 +471,7 @@ static void draw_gallery(const buddy *b, unsigned *fb, const pcol *c) {
         else {
             col g = cmix(c->bg, c->text, 0.15f);
             char nm[24];
-            put_name(nm, bud_names[i]);
+            put(nm, bud_names[i]);
             rrect(fb, tx, ty, THUMB, THUMB, 9, &g, 1, 1);
             text(fb, tx + (THUMB - text_w(nm)) / 2, ty + (THUMB - FONT_H) / 2, nm, c->text);
         }
