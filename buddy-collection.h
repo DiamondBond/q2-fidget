@@ -1,4 +1,4 @@
-/* Buddy collection (q2-fidget): a menu row under Pet that opens full-screen pages, in the look of Q2 Pod's own
+/* Buddy Sets (q2-fidget): a menu row under Pet that opens full-screen pages, in the look of Q2 Pod's own
  * settings lists, to pick one of the collection's buddies and, if wanted, give the Q2 its boot-logo and lock
  * screen. Included by buddy-collection.c after fidget.c, whose statics it uses; device build only.
  *
@@ -14,11 +14,11 @@
 static const char *const bud_names[NBUD] = { "Alien", "Bear", "Capy", "Cat-Girl", "Dino", "Lion", "Pink-Girl", "Robot", "Tiger" };
 
 /* The notes, as the zip's IMPORTANT.txt files have them */
-static const char *const note_title[3] = { "Important Notice", "Instructions", "Instructions" };
+static const char *const note_title[3] = { "Important Notice", "Read me", "Read me" };
 static const char *const note_text[3] = {
     "When in Tamagotchi mode, Buddies will change when grown up, to their angel (halo) or devil (horns) "
     "personalities based on how well you take care of them.\n\n"
-    "For the case of the Buddy collection, some other personality traits apply for selected Buddy "
+    "For the case of Buddy Sets, some other personality traits apply for selected Buddy "
     "personalities to better reflect their characters.\n\n"
     "For both the boot-logos and lock screen wallpapers, their characters are based on the neutral state, "
     "for a simplified experience.",
@@ -38,11 +38,11 @@ static const char *const note_text[3] = {
 
 enum { PG_NONE, PG_MAIN, PG_TEXT, PG_GALLERY };
 enum { R_MASTER, R_NOTICE, R_SELECT, R_BOOT, R_BOOTINFO, R_LOCK, R_LOCKINFO, PG_ROWS };
-static const char *const row_label[PG_ROWS] = { "Buddy Collection", "Important Notice", "Select Buddy", "Buddy Boot-Logo",
-                                                "Instructions", "Buddy Lock Screen", "Instructions" };
+static const char *const row_label[PG_ROWS] = { "Buddy Sets", "Important Notice", "Select Buddy", "Buddy Boot-Logo",
+                                                "Read me", "Buddy Lock Screen", "Read me" };
 static const int row_switch[PG_ROWS] = { 1, 0, 0, 1, 0, 1, 0 }; /* a switch, else a row with an arrow */
 
-#define MENU6_ROWS 6 /* Continue, Colour, Tamagotchi, Pet, Buddy collection, Quit */
+#define MENU6_ROWS 6 /* Continue, Colour, Tamagotchi, Pet, Buddy Sets, Quit */
 #define PG_HEAD 36   /* the title's strip, then PG_ROWS rows of PG_ROW: 316 of the 320 */
 #define PG_ROW 40
 #define PG_X 50      /* clear of the glass's rounded corners */
@@ -235,7 +235,7 @@ static void coll_toggle(buddy *b, int row) {
     int *f = row == R_MASTER ? &cl.on : row == R_BOOT ? &cl.boot : &cl.lock;
     *f = !*f, cl.dirty = 1;
     if (!*f) return;
-    if (!cl.on) return toast("Turn on Buddy Collection");
+    if (!cl.on) return toast("Turn on Buddy Sets");
     if (cl.cur < 0) return toast("Pick a buddy first");
     coll_apply(b, cl.cur, row == R_MASTER ? A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0) : row == R_BOOT ? A_BOOT : A_LOCK);
 }
@@ -358,6 +358,15 @@ static void chevron(unsigned *fb, int cx, int cy, col c) { /* the arrow of a row
             blend(&fb[y * W + x], c, sat(0.5f - d));
         }
 }
+static void info_icon(unsigned *fb, int cx, int cy, col c) { /* an italic i in a circle */
+    for (int y = cy - 11; y <= cy + 11; ++y)
+        for (int x = cx - 11; x <= cx + 11; ++x) {
+            if (x < 0 || y < 0 || x >= W || y >= H) continue;
+            float fx = (float)x + 0.5f - (float)cx, fy = (float)y + 0.5f - (float)cy;
+            float d = minf(absf(len(fx, fy) - 9.5f) - 1.2f, minf(seg(fx, fy, -1.8f, 5, 1, -2.5f) - 1.3f, len(fx - 2, fy + 5.5f) - 1.6f));
+            blend(&fb[y * W + x], c, sat(0.5f - d));
+        }
+}
 static void draw_switch(unsigned *fb, const pcol *c, int x, int cy, int on, int sel) {
     int over = pop.style == POP_MODERN && sel; /* on Modern's pick colour the switch is drawn the other way round */
     col track = on ? (over ? c->ontext : c->accent) : over ? cmix(pop.pick, pop.pick_text, 0.35f) : cmix(c->bg, c->text, 0.3f);
@@ -396,12 +405,14 @@ static void draw_toast(unsigned *fb, const pcol *c) { /* over the title's strip,
 }
 static void draw_main(const buddy *b, unsigned *fb, const pcol *c) {
     const palette *P = &pals[b->pal];
-    page_head(fb, c, P, "Buddy Collection");
+    page_head(fb, c, P, "Buddy Sets");
     for (int i = 0; i < PG_ROWS; ++i) {
         int ry = PG_HEAD + i * PG_ROW, sel = i == cl.sel, cy = ry + PG_ROW / 2;
         col ink = sel ? c->ontext : c->text;
         if (sel) page_hilite(fb, c, ry);
-        pop_text(fb, PG_X, ry + (PG_ROW - FONT_H) / 2, row_label[i], ink);
+        int info = i == R_BOOTINFO || i == R_LOCKINFO; /* Read me: the information sign before it */
+        if (info) info_icon(fb, PG_X + 11, cy, ink);
+        pop_text(fb, PG_X + (info ? 30 : 0), ry + (PG_ROW - FONT_H) / 2, row_label[i], ink);
         if (row_switch[i]) draw_switch(fb, c, W - PG_X - 46, cy, i == R_MASTER ? cl.on : i == R_BOOT ? cl.boot : cl.lock, sel);
         else {
             chevron(fb, W - PG_X - 4, cy, ink);
@@ -461,7 +472,7 @@ static void draw_gallery(const buddy *b, unsigned *fb, const pcol *c) {
         }
     }
 }
-/* Return's menu again, with Buddy collection under Pet: draw_menu's, in six rows */
+/* Return's menu again, with Buddy Sets under Pet: draw_menu's, in six rows */
 static int menu6_y(void) { return (H - menu_h(MENU6_ROWS)) / 2; }
 static void draw_menu6(const buddy *b, unsigned *fb) {
     const palette *P = &pals[b->pal];
@@ -473,7 +484,7 @@ static void draw_menu6(const buddy *b, unsigned *fb) {
     put(put(colour, "Colour: "), pal_names[b->pal]);
     put(put(pet, "Tamagotchi: "), b->on_pet ? "On" : "Off");
     put(put(chosen, "Pet: "), choice_names[b->buddy_choice]);
-    const char *rows[MENU6_ROWS] = { "Continue", colour, pet, chosen, "Buddy collection", "Quit" };
+    const char *rows[MENU6_ROWS] = { "Continue", colour, pet, chosen, "Buddy Sets", "Quit" };
     if (pop.style) {
         pop_box(fb, "Buddy", rows, MENU6_ROWS, y, b->sel, in);
         ink = cmix(pop.box, b->sel == 4 ? pop.pick_text : pop.text, in);
@@ -524,7 +535,7 @@ static void gallery_open(void) {
     }
 }
 static void gallery_pick(buddy *b) {
-    if (!cl.on) return toast("Turn on Buddy Collection");
+    if (!cl.on) return toast("Turn on Buddy Sets");
     cl.cur = cl.gsel, cl.dirty = 1;
     coll_apply(b, cl.cur, A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0));
 }
