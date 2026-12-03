@@ -51,7 +51,7 @@ static struct {
     int page, sel, down;            /* the page, its row, the row a touch went down on, plus 1 */
     int note, scroll, ty, sc0, moved; /* the text page: which, its first line, a drag */
     int gsel, gdown;                /* the gallery's pick, the cell a touch went down on, plus 1 */
-    int dialog;                     /* the lock screen's small window is up */
+    float dlg_t;                    /* seconds left of the lock screen's toast */
     float wheel, toast_t;
     int on, boot, lock, cur, dirty; /* the switches, the buddy applied (-1 none), settings to keep */
     char toast[64], fdir[200], sdroot[200];
@@ -220,7 +220,7 @@ static void coll_apply(buddy *b, int i, int parts) {
     if (fail) return toast("Can't write to the card");
     put(put(cl.toast, "Applied: "), bud_names[i]);
     cl.toast_t = 2.4f;
-    if (lock_ok) cl.dialog = 1; /* the Q2 still has to be told to use it */
+    if (lock_ok) cl.dlg_t = 4.0f; /* the Q2 still has to be told to use it */
 }
 static void coll_toggle(buddy *b, int row) {
     int *f = row == R_MASTER ? &cl.on : row == R_BOOT ? &cl.boot : &cl.lock;
@@ -519,24 +519,30 @@ static void draw_menu6(const buddy *b, unsigned *fb) {
     if (pop.style != POP_CLASSIC || b->sel == 4) /* Classic's arrow shows on the chosen row only */
         chevron(fb, MENU_X + MENU_W - 24, top + 4 * menu_row_h() + menu_row_h() / 2, ink);
 }
-/* The lock screen's small window: the message in the pop-up's box, over the page dimmed, and OK chosen */
-static void draw_dialog(unsigned *fb, const palette *P) {
-    char lines[6][64];
-    const char *rows[7];
-    int n = 0;
-    wrap_text(DIALOG_TEXT, MENU_W - 40);
-    for (int i = 0; i < wl_cnt && n < 6; ++i, ++n) {
+/* The lock screen's reminder, as the App Store's "... is ready" is shown: Q2 Pod leaves the toast stock's, a small dark
+ * rounded box in the middle of the screen with white text, no title and no button, that goes by itself. */
+static int maxi(int a, int b) { return a > b ? a : b; }
+static void draw_reminder(unsigned *fb) {
+    int w = 0, n = wl_cnt, lh = LINE_H;
+    wrap_text(DIALOG_TEXT, MENU_W - 56);
+    n = wl_cnt;
+    for (int i = 0; i < n; ++i) {
+        char ln[64];
         int k = wl_n[i] < 63 ? wl_n[i] : 63;
-        for (int j = 0; j < k; ++j) lines[n][j] = DIALOG_TEXT[wl_a[i] + j];
-        lines[n][k] = 0, rows[n] = lines[n];
+        for (int j = 0; j < k; ++j) ln[j] = DIALOG_TEXT[wl_a[i] + j];
+        ln[k] = 0;
+        w = maxi(w, text_w(ln));
     }
-    rows[n++] = "OK";
-    dim(fb, 0.55f);
-    int y = (H - menu_h(n)) / 2;
-    if (pop.style) pop_box(fb, "Lock Screen", rows, n, y, n - 1, 1);
-    else {
-        draw_box(fb, P, MENU_X, y, MENU_W, menu_h(n), 1);
-        rows_in_box(fb, rows, n, y + menu_top(), n - 1, P, 1);
+    int bw = w + 36, bh = n * lh + 24, x = (W - bw) / 2, y = (H - bh) / 2;
+    col fill = C(.10f, .10f, .10f), edge = C(.28f, .28f, .28f), white = C(1, 1, 1);
+    rrect(fb, x - 1, y - 1, bw + 2, bh + 2, 15, &edge, 1, 0.92f);
+    rrect(fb, x, y, bw, bh, 14, &fill, 1, 0.92f);
+    for (int i = 0; i < n; ++i) {
+        char ln[64];
+        int k = wl_n[i] < 63 ? wl_n[i] : 63;
+        for (int j = 0; j < k; ++j) ln[j] = DIALOG_TEXT[wl_a[i] + j];
+        ln[k] = 0;
+        text(fb, (W - text_w(ln)) / 2, y + 12 + i * lh, ln, white);
     }
 }
 static void coll_render(const buddy *b, unsigned *fb) {
@@ -552,13 +558,13 @@ static void coll_render(const buddy *b, unsigned *fb) {
     else if (cl.page == PG_TEXT) draw_text(b, fb, &c);
     else draw_gallery(b, fb, &c);
     draw_toast(fb, &c);
-    if (cl.dialog) draw_dialog(fb, &pals[b->pal]);
+    if (cl.dlg_t > 0) draw_reminder(fb);
 }
 
 /* ---- input ---- */
 
 static void page_back(buddy *b) {
-    cl.down = cl.gdown = 0, cl.wheel = 0, cl.dialog = 0;
+    cl.down = cl.gdown = 0, cl.wheel = 0;
     if (cl.page != PG_MAIN) {
         cl.page = PG_MAIN;
         return;
@@ -601,10 +607,7 @@ static int gcell(int x, int y) { /* the gallery's cell at a touch, else -1 */
 }
 static void page_input(buddy *b, char kind, char what, int x, int y) {
     int up = what == 'u', ret = kind == 'k' && up && x == KEY_RETURN, centre = kind == 'k' && up && x == KEY_CENTER;
-    if (cl.dialog) { /* the small window takes the next press, or tap, and nothing else */
-        if (ret || centre || (kind == 't' && up)) cl.dialog = 0, cl.down = cl.gdown = 0;
-        return;
-    }
+
     if (ret) return page_back(b);
     if (cl.page == PG_TEXT) {
         if (centre) return page_back(b);
@@ -698,5 +701,6 @@ static void coll_input(buddy *b, const char *s) {
 }
 static void coll_step(float dt) {
     if (cl.toast_t > 0) cl.toast_t -= dt;
+    if (cl.dlg_t > 0) cl.dlg_t -= dt;
 }
-static int coll_lively(const buddy *b) { return cl.page ? cl.toast_t > 0 : lively(b); }
+static int coll_lively(const buddy *b) { return cl.page ? cl.toast_t > 0 || cl.dlg_t > 0 : lively(b); }
