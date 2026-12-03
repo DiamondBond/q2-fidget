@@ -1,0 +1,642 @@
+/* Buddy collection (q2-fidget): a menu row under Pet that opens full-screen pages, in the look of Q2 Pod's own
+ * settings lists, to pick one of the collection's buddies and, if wanted, give the Q2 its boot-logo and lock
+ * screen. Included by buddy-collection.c after fidget.c, whose statics it uses; device build only.
+ *
+ * On the card (the .fidget folder's collection/ comes from this repo's collection/, see build.sh):
+ *   .fidget/collection/buddies/NAME.png       the 1344 x 384 sheet, copied to .fidget/buddy.png
+ *   .fidget/collection/previews/NAME.png      what the gallery shows
+ *   .fidget/collection/boot-logos/NAME.jpg    copied to Q2Pod/boot/boot-logo.jpg
+ *   .fidget/collection/lock-screens/NAME.jpg  copied to lockscreenimage/buddy-lockscreen.jpg
+ *   .fidget/collection.cfg                    the switches and the pick, 4 bytes
+ * The card's root is the folder above .fidget. */
+
+#define NBUD 9
+static const char *const bud_names[NBUD] = { "Alien", "Bear", "Capy", "Cat-Girl", "Dino", "Lion", "Pink-Girl", "Robot", "Tiger" };
+
+/* The notes, as the zip's IMPORTANT.txt files have them */
+static const char *const note_title[3] = { "Important Notice", "Instructions", "Instructions" };
+static const char *const note_text[3] = {
+    "When in Tamagotchi mode, Buddies will change when grown up, to their angel (halo) or devil (horns) "
+    "personalities based on how well you take care of them.\n\n"
+    "For the case of the Buddy collection, some other personality traits apply for selected Buddy "
+    "personalities to better reflect their characters.\n\n"
+    "For both the boot-logos and lock screen wallpapers, their characters are based on the neutral state, "
+    "for a simplified experience.",
+    "Buddy boot-logos only have dark mode.\n\n"
+    "If Q2 is set to light mode or automatic, it will still display the dark variant of the boot-logo with "
+    "the selected buddy overlaid. This is normal behavior.",
+    "IMPORTANT:\n\n"
+    "For the best experience some settings need to be manually changed in Settings > System > Display > "
+    "Lock Screen.\n\n"
+    "- Lock Screen: Set to ON\n- Show Time: Set to OFF\n- Layout: Default\n\n"
+    "You may need to go to Settings > System > Display > Lock Screen, scroll down to Custom Lock Screen and "
+    "manually pick the new buddy wallpaper.\n\n"
+    "Only 5 custom lock screens can be used at a time, so the buddy-lockscreen.jpg file may need "
+    "to delete files within the \"lockscreenimage\" folder at the top of the card for it to work properly. "
+    "This is expected behavior.",
+};
+
+enum { PG_NONE, PG_MAIN, PG_TEXT, PG_GALLERY };
+enum { R_MASTER, R_NOTICE, R_SELECT, R_BOOT, R_BOOTINFO, R_LOCK, R_LOCKINFO, PG_ROWS };
+static const char *const row_label[PG_ROWS] = { "Buddy Collection", "Important Notice", "Select Buddy", "Buddy Boot-Logo",
+                                                "Instructions", "Buddy Lock Screen", "Instructions" };
+static const int row_switch[PG_ROWS] = { 1, 0, 0, 1, 0, 1, 0 }; /* a switch, else a row with an arrow */
+
+#define MENU6_ROWS 6 /* Continue, Colour, Tamagotchi, Pet, Buddy collection, Quit */
+#define PG_HEAD 36   /* the title's strip, then PG_ROWS rows of PG_ROW: 316 of the 320 */
+#define PG_ROW 40
+#define PG_X 50      /* clear of the glass's rounded corners */
+#define LINE_H (FONT_H + 6)
+#define THUMB 84     /* a preview, drawn this square, in a cell of CELL_G */
+#define CELL_G 92
+#define GX ((W - 3 * CELL_G) / 2)
+#define COPY_CHUNK 16384
+#define LOCK_KEEP 4  /* the card's lock screens besides ours: the Q2 takes 5 */
+
+static struct {
+    int page, sel, down;            /* the page, its row, the row a touch went down on, plus 1 */
+    int note, scroll, ty, sc0, moved; /* the text page: which, its first line, a drag */
+    int gsel, gdown;                /* the gallery's pick, the cell a touch went down on, plus 1 */
+    float wheel, toast_t;
+    int on, boot, lock, cur, dirty; /* the switches, the buddy applied (-1 none), settings to keep */
+    char toast[64], fdir[200], sdroot[200];
+} cl = { .cur = -1 };
+
+/* ---- the card ---- */
+
+#define SYS_mkdir 4039
+#define SYS_stat64 4213
+#define SYS_getdents64 4219
+#define O_DIRECTORY_ 0x10000
+
+static char *pj(char *out, const char *a, const char *b, const char *c, const char *d) { /* four pieces, one path */
+    char *e = put(out, a);
+    e = put(e, b), e = put(e, c);
+    put(e, d);
+    return out;
+}
+static int same(const char *a, const char *b) {
+    while (*a && *a == *b) ++a, ++b;
+    return *a == *b;
+}
+static void fs_mkdir(const char *path) { /* an existing folder is fine */
+    char p[220];
+    char *e = put(p, path);
+    if (e > p && e[-1] == '/') e[-1] = 0;
+    sc(SYS_mkdir, (long)p, 0755, 0, 0, 0, 0);
+}
+static long fs_read_all(const char *path, unsigned char *buf, long max) { /* its bytes, -1 if it won't open */
+    long fd = sc(SYS_open, (long)path, O_CLOEXEC, 0, 0, 0, 0), n = 0, k;
+    if (fd < 0) return -1;
+    while (n < max && (k = sc(SYS_read, fd, (long)(buf + n), max - n, 0, 0, 0)) > 0) n += k;
+    sc(SYS_close, fd, 0, 0, 0, 0, 0);
+    return n;
+}
+static unsigned char copybuf[COPY_CHUNK];
+/* src to dst, whole or not at all (written beside it, then renamed over): 0, 1 no src, 2 couldn't write */
+static int fs_copy(const char *src, const char *dst) {
+    char tmp[230];
+    pj(tmp, dst, ".tmp", "", "");
+    long in = sc(SYS_open, (long)src, O_CLOEXEC, 0, 0, 0, 0);
+    if (in < 0) return 1;
+    long out = sc(SYS_open, (long)tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644, 0, 0, 0), total = 0, k = 0;
+    int bad = out < 0;
+    while (!bad && (k = sc(SYS_read, in, (long)copybuf, COPY_CHUNK, 0, 0, 0)) > 0) {
+        for (long done = 0, w; done < k && !bad; done += w) {
+            w = sc(SYS_write, out, (long)(copybuf + done), k - done, 0, 0, 0);
+            if (w <= 0) bad = 1, w = 0;
+        }
+        total += k;
+    }
+    sc(SYS_close, in, 0, 0, 0, 0, 0);
+    if (out >= 0) sc(SYS_close, out, 0, 0, 0, 0, 0);
+    if (bad || k < 0 || !total || sc(SYS_rename, (long)tmp, (long)dst, 0, 0, 0, 0)) {
+        if (out >= 0) sc(SYS_unlink, (long)tmp, 0, 0, 0, 0, 0);
+        return 2;
+    }
+    return 0;
+}
+
+/* The files in dir but ours (buddy-lockscreen.jpg), a folder or not, with their modified times.
+ * ponytail: stat64's layout, mtime at byte 72, is MIPS o32's; the first 64 only */
+#define LS_MAX 64
+static char ls_name[LS_MAX][40];
+static unsigned ls_time[LS_MAX];
+static unsigned char ls_buf[2048];
+static int ls_list(const char *dir) {
+    int n = 0;
+    long fd = sc(SYS_open, (long)dir, O_CLOEXEC | O_DIRECTORY_, 0, 0, 0, 0);
+    if (fd < 0) return 0;
+    for (long k; n < LS_MAX && (k = sc(SYS_getdents64, fd, (long)ls_buf, sizeof ls_buf, 0, 0, 0)) > 0;)
+        for (long o = 0; o + 20 <= k && n < LS_MAX;) {
+            const unsigned char *d = ls_buf + o;
+            unsigned reclen = (unsigned)(d[16] | d[17] << 8);
+            const char *nm = (const char *)d + 19;
+            if (reclen < 20) break;
+            o += reclen;
+            if (d[18] == 4 || same(nm, ".") || same(nm, "..") || same(nm, "buddy-lockscreen.jpg")) continue;
+            char full[260];
+            unsigned st[32];
+            int ok = sc(SYS_stat64, (long)pj(full, dir, nm, "", ""), (long)st, 0, 0, 0, 0) == 0;
+            if (ok && (st[6] & 0170000u) == 0040000u) continue;
+            int i = 0;
+            for (; nm[i] && i < 39; ++i) ls_name[n][i] = nm[i];
+            ls_name[n][i] = 0, ls_time[n++] = ok ? st[18] : 0;
+        }
+    sc(SYS_close, fd, 0, 0, 0, 0, 0);
+    return n;
+}
+/* Room for ours: the oldest of the rest go until only LOCK_KEEP are left. How many went (the caller needn't say) */
+static int lock_prune(const char *dir) {
+    int n = ls_list(dir), removed = 0;
+    while (n > LOCK_KEEP) {
+        int o = 0;
+        char full[260];
+        for (int i = 1; i < n; ++i)
+            if (ls_time[i] < ls_time[o]) o = i;
+        removed += sc(SYS_unlink, (long)pj(full, dir, ls_name[o], "", ""), 0, 0, 0, 0, 0) == 0;
+        for (int i = o; i + 1 < n; ++i) put(ls_name[i], ls_name[i + 1]), ls_time[i] = ls_time[i + 1];
+        --n;
+    }
+    return removed;
+}
+
+/* ---- what's kept, and where ---- */
+
+static void coll_paths(void) {
+    char *e = put(cl.fdir, state_path); /* ".../.fidget/state" */
+    while (e > cl.fdir && e[-1] != '/') --e;
+    *e = 0;
+    char *s = put(cl.sdroot, cl.fdir); /* the folder above .fidget */
+    if (s > cl.sdroot) --s;
+    while (s > cl.sdroot && s[-1] != '/') --s;
+    *s = 0;
+    if (!cl.sdroot[0]) put(cl.sdroot, "/mnt/mmc/");
+}
+static void coll_load(void) {
+    char p[220], c[4] = { 0, 0, 0, 0 };
+    long n = fs_read_all(pj(p, cl.fdir, "collection.cfg", "", ""), (unsigned char *)c, 4);
+    if (n != 4) return;
+    cl.on = c[0] == '1', cl.boot = c[1] == '1', cl.lock = c[2] == '1';
+    cl.cur = c[3] >= '0' && c[3] < '0' + NBUD ? c[3] - '0' : -1;
+}
+static void coll_save(void) {
+    char p[220], c[4] = { (char)('0' + cl.on), (char)('0' + cl.boot), (char)('0' + cl.lock), cl.cur >= 0 ? (char)('0' + cl.cur) : '-' };
+    long fd = sc(SYS_open, (long)pj(p, cl.fdir, "collection.cfg", "", ""), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644, 0, 0, 0);
+    if (fd >= 0) sc(SYS_write, fd, (long)c, 4, 0, 0, 0), sc(SYS_close, fd, 0, 0, 0, 0, 0);
+}
+
+/* ---- applying a buddy ---- */
+
+static char *put_name(char *e, const char *n) { /* Cat-Girl as Cat Girl */
+    for (; *n; ++n) *e++ = *n == '-' ? ' ' : *n;
+    *e = 0;
+    return e;
+}
+static void toast(const char *s) {
+    put(cl.toast, s);
+    cl.toast_t = 2.4f;
+}
+#define A_SHEET 1
+#define A_BOOT 2
+#define A_LOCK 4
+/* Buddy i's sheet as buddy.png (and shown now), its boot-logo and its lock screen, as parts say */
+static void coll_apply(buddy *b, int i, int parts) {
+    char s[230], d[230];
+    int miss = 0, fail = 0, r;
+    if (parts & A_SHEET) {
+        fs_mkdir(cl.fdir);
+        r = fs_copy(pj(s, cl.fdir, "collection/buddies/", bud_names[i], ".png"), sheet_path);
+        miss += r == 1, fail += r == 2;
+        if (!r) { /* Pet becomes Custom, and the sheet is read again */
+            b->buddy_choice = CHOICE_CUSTOM;
+            if (b->showing == CHOICE_CUSTOM) load_shown_sheet(b);
+            else update_shown(b);
+        }
+    }
+    if (parts & A_BOOT) {
+        fs_mkdir(pj(d, cl.sdroot, "Q2Pod", "", ""));
+        fs_mkdir(pj(d, cl.sdroot, "Q2Pod/boot", "", ""));
+        r = fs_copy(pj(s, cl.fdir, "collection/boot-logos/", bud_names[i], ".jpg"), pj(d, cl.sdroot, "Q2Pod/boot/boot-logo.jpg", "", ""));
+        miss += r == 1, fail += r == 2;
+    }
+    if (parts & A_LOCK) {
+        fs_mkdir(pj(d, cl.sdroot, "lockscreenimage", "", ""));
+        lock_prune(pj(d, cl.sdroot, "lockscreenimage/", "", ""));
+        r = fs_copy(pj(s, cl.fdir, "collection/lock-screens/", bud_names[i], ".jpg"), pj(d, cl.sdroot, "lockscreenimage/buddy-lockscreen.jpg", "", ""));
+        miss += r == 1, fail += r == 2;
+    }
+    if (miss) return toast("File missing");
+    if (fail) return toast("Can't write to the card");
+    put_name(put(cl.toast, "Applied: "), bud_names[i]);
+    cl.toast_t = 2.4f;
+}
+static void coll_toggle(buddy *b, int row) {
+    int *f = row == R_MASTER ? &cl.on : row == R_BOOT ? &cl.boot : &cl.lock;
+    *f = !*f, cl.dirty = 1;
+    if (!*f) return;
+    if (!cl.on) return toast("Turn on Buddy Collection");
+    if (cl.cur < 0) return toast("Pick a buddy first");
+    coll_apply(b, cl.cur, row == R_MASTER ? A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0) : row == R_BOOT ? A_BOOT : A_LOCK);
+}
+
+/* ---- the previews: PNGs, RGB or RGBA at 8 bits, up to 256 px, boxed down to THUMB ---- */
+
+static unsigned thumbs[NBUD][THUMB * THUMB];
+static unsigned char thumb_ok[NBUD];
+static int thumbs_done;
+static const char *prev_load(const char *path, unsigned *out) {
+    static const unsigned char sig[8] = { 137, 'P', 'N', 'G', 13, 10, 26, 10 };
+    const char *bad = "preview is damaged";
+    long n = fs_read_all(path, sheet_file, SHEET_MAX);
+    if (n < 0) return "preview is missing";
+    if (n >= SHEET_MAX) return "preview is too big";
+    for (int i = 0; i < 8; ++i)
+        if (n < 8 || sheet_file[i] != sig[i]) return "preview isn't a PNG";
+    unsigned char *p = sheet_file + 8, *e = sheet_file + n, *z = sheet_file;
+    int w = 0, h = 0, ch = 0;
+    for (;;) {
+        if (e - p < 12 || be32(p) > (unsigned)(e - p - 12)) return bad;
+        unsigned len = be32(p);
+        const unsigned char *t = p + 4, *d = p + 8;
+        p += 12 + len;
+        if (is4(t, "IHDR")) {
+            if (len != 13) return bad;
+            unsigned uw = be32(d), uh = be32(d + 4);
+            if (uw < 1 || uw > 256 || uh < 1 || uh > 256) return "preview is over 256 px";
+            if (d[8] != 8 || (d[9] != 2 && d[9] != 6) || d[12]) return "preview must be 8-bit RGB, not interlaced";
+            w = (int)uw, h = (int)uh, ch = d[9] == 2 ? 3 : 4;
+        } else if (!ch) return bad; /* IHDR comes first */
+        else if (is4(t, "IDAT"))
+            for (unsigned i = 0; i < len; ++i) *z++ = d[i];
+        else if (is4(t, "IEND")) break;
+    }
+    long row = 1 + (long)w * ch;
+    if (zinflate(sheet_file, z - sheet_file, sheet_raw, (long)h * row)) return bad;
+    for (int y = 0; y < h; ++y) { /* each row's filter undone */
+        unsigned char *r = sheet_raw + y * row + 1, *up = y ? r - row : 0, f = r[-1];
+        if (f > 4) return bad;
+        for (long i = 0; i < row - 1; ++i) {
+            int a = i >= ch ? r[i - ch] : 0, bb = up ? up[i] : 0, c = up && i >= ch ? up[i - ch] : 0;
+            int pa = __builtin_abs(bb - c), pb = __builtin_abs(a - c), pc = __builtin_abs(a + bb - 2 * c);
+            r[i] = (unsigned char)(r[i] + (f == 1 ? a : f == 2 ? bb : f == 3 ? (a + bb) / 2 :
+                                          f == 4 ? (pa <= pb && pa <= pc ? a : pb <= pc ? bb : c) : 0));
+        }
+    }
+    for (int ty = 0; ty < THUMB; ++ty)
+        for (int tx = 0; tx < THUMB; ++tx) {
+            int x0 = tx * w / THUMB, x1 = (tx + 1) * w / THUMB, y0 = ty * h / THUMB, y1 = (ty + 1) * h / THUMB;
+            if (x1 <= x0) x1 = x0 + 1;
+            if (y1 <= y0) y1 = y0 + 1;
+            unsigned sum[3] = { 0, 0, 0 }, cnt = 0;
+            for (int y = y0; y < y1; ++y)
+                for (int x = x0; x < x1; ++x, ++cnt) {
+                    const unsigned char *q = sheet_raw + (long)y * row + 1 + (long)x * ch;
+                    unsigned a = ch == 4 ? q[3] : 255u;
+                    for (int k = 0; k < 3; ++k) sum[k] += q[k] * a / 255;
+                }
+            out[ty * THUMB + tx] = 0xff000000u | sum[0] / cnt << 16 | sum[1] / cnt << 8 | sum[2] / cnt;
+        }
+    return 0;
+}
+
+/* ---- the text page: a note, wrapped to the screen ---- */
+
+#define WL_MAX 128
+static unsigned short wl_a[WL_MAX], wl_n[WL_MAX]; /* each line's start and length in the note */
+static int wl_cnt;
+static void wrap_text(const char *s, int maxw) {
+    const char *p = s;
+    wl_cnt = 0;
+    while (*p && wl_cnt < WL_MAX) {
+        const char *q = p, *sp = 0, *end, *next;
+        int w = 0, hard = 0;
+        for (;; ++q) {
+            if (!*q || *q == '\n') {
+                hard = 1;
+                break;
+            }
+            int cw = *q >= 32 && *q < 127 ? font_adv[*q - 32] : 0;
+            if (w + cw > maxw) break;
+            if (*q == ' ') sp = q;
+            w += cw;
+        }
+        end = q;
+        if (hard) next = *q ? q + 1 : q;
+        else if (sp) end = sp, next = sp + 1;
+        else next = q > p ? q : q + 1; /* a word wider than the screen is cut */
+        wl_a[wl_cnt] = (unsigned short)(p - s), wl_n[wl_cnt++] = (unsigned short)(end - p);
+        p = next;
+    }
+}
+static int text_vis(void) { return (H - PG_HEAD - 12) / LINE_H; }
+static void text_clamp(void) {
+    int most = wl_cnt - text_vis();
+    cl.scroll = cl.scroll > most ? most : cl.scroll;
+    cl.scroll = cl.scroll < 0 ? 0 : cl.scroll;
+}
+
+/* ---- drawing ---- */
+
+typedef struct { col bg, text, soft, accent, ontext; } pcol; /* page, ink, quieter ink, the chosen row's, ink on that */
+static pcol page_cols(const palette *P) { /* Q2 Pod's pop-up colours, else Buddy's own */
+    pcol c;
+    if (pop.style) {
+        c.bg = pop.box, c.text = pop.text, c.ontext = pop.pick_text;
+        c.accent = pop.style == POP_CLASSIC ? pop.band[POP_ROW / 2] : pop.pick;
+    } else
+        c.bg = C(.07f, .07f, .07f), c.text = C(.667f, .667f, .667f), c.accent = c.ontext = P->glow;
+    c.soft = cmix(c.bg, c.text, 0.55f);
+    return c;
+}
+static void chevron(unsigned *fb, int cx, int cy, col c) { /* the arrow of a row with more inside */
+    for (int y = cy - 8; y <= cy + 8; ++y)
+        for (int x = cx - 8; x <= cx + 8; ++x) {
+            if (x < 0 || y < 0 || x >= W || y >= H) continue;
+            float fx = (float)x + 0.5f - (float)cx, fy = (float)y + 0.5f - (float)cy;
+            float d = minf(seg(fx, fy, -3, -6, 3, 0), seg(fx, fy, 3, 0, -3, 6)) - 1.5f;
+            blend(&fb[y * W + x], c, sat(0.5f - d));
+        }
+}
+static void draw_switch(unsigned *fb, const pcol *c, int x, int cy, int on, int sel) {
+    int over = pop.style == POP_MODERN && sel; /* on Modern's pick colour the switch is drawn the other way round */
+    col track = on ? (over ? c->ontext : c->accent) : over ? cmix(pop.pick, pop.pick_text, 0.35f) : cmix(c->bg, c->text, 0.3f);
+    col knob = on && over ? c->accent : C(1, 1, 1);
+    rrect(fb, x, cy - 12, 46, 24, 12, &track, 1, 1);
+    rrect(fb, x + (on ? 26 : 2), cy - 10, 20, 20, 10, &knob, 1, 1);
+}
+static void page_hilite(unsigned *fb, const pcol *c, int ry) { /* the chosen row, as the pop-up's style does it */
+    if (pop.style == POP_CLASSIC) rrect(fb, 0, ry, W, PG_ROW, 0, pop.band, POP_ROW, 1);
+    else if (pop.style == POP_MODERN) rrect(fb, 12, ry + 2, W - 24, PG_ROW - 4, 8, &pop.pick, 1, 1);
+    else if (pop.style == POP_MINIMAL) rrect(fb, 32, ry + (PG_ROW - 6) / 2, 6, 6, 3, &pop.pick, 1, 1);
+    else {
+        col hl = cmix(c->bg, c->accent, 0.2f);
+        rrect(fb, 12, ry + 2, W - 24, PG_ROW - 4, 10, &hl, 1, 1);
+    }
+}
+static void page_head(unsigned *fb, const pcol *c, const palette *P, const char *title) { /* the page, and its title's strip */
+    unsigned bg = pack(c->bg);
+    for (int i = 0; i < W * H; ++i) fb[i] = bg;
+    if (pop.style == POP_CLASSIC)
+        for (int y = 0; y < PG_HEAD; ++y) {
+            unsigned h = pack(pop.head[y * POP_ROW / PG_HEAD]);
+            for (int x = 0; x < W; ++x) fb[y * W + x] = h;
+        }
+    unsigned line = pack(pop.style ? pop.frame : c->soft);
+    for (int x = 0; x < W; ++x) fb[(PG_HEAD - 1) * W + x] = line;
+    pop_text(fb, (W - pop_w(title)) / 2, (PG_HEAD - FONT_H) / 2, title, pop.style ? pop.title : P->glow);
+}
+static void draw_toast(unsigned *fb, const pcol *c) { /* over the title's strip, so no row is hidden */
+    if (cl.toast_t <= 0) return;
+    int w = text_w(cl.toast) + 28, x = (W - w) / 2, y = (PG_HEAD - 1 - 28) / 2;
+    col fill = cmix(c->bg, c->text, 0.18f);
+    rrect(fb, x - 2, y - 2, w + 4, 32, 16, &c->accent, 1, 1);
+    rrect(fb, x, y, w, 28, 14, &fill, 1, 1);
+    text(fb, x + 14, y + (28 - FONT_H) / 2, cl.toast, c->text);
+}
+static void draw_main(const buddy *b, unsigned *fb, const pcol *c) {
+    const palette *P = &pals[b->pal];
+    page_head(fb, c, P, "Buddy Collection");
+    for (int i = 0; i < PG_ROWS; ++i) {
+        int ry = PG_HEAD + i * PG_ROW, sel = i == cl.sel, cy = ry + PG_ROW / 2;
+        col ink = sel ? c->ontext : c->text;
+        if (sel) page_hilite(fb, c, ry);
+        pop_text(fb, PG_X, ry + (PG_ROW - FONT_H) / 2, row_label[i], ink);
+        if (row_switch[i]) draw_switch(fb, c, W - PG_X - 46, cy, i == R_MASTER ? cl.on : i == R_BOOT ? cl.boot : cl.lock, sel);
+        else {
+            chevron(fb, W - PG_X - 4, cy, ink);
+            if (i == R_SELECT) {
+                char v[24];
+                if (cl.cur >= 0) put_name(v, bud_names[cl.cur]);
+                else put(v, "None");
+                text(fb, W - PG_X - 20 - text_w(v), ry + (PG_ROW - FONT_H) / 2, v, sel ? c->ontext : c->soft);
+            }
+        }
+    }
+}
+static void draw_text(const buddy *b, unsigned *fb, const pcol *c) {
+    page_head(fb, c, &pals[b->pal], note_title[cl.note]);
+    const char *s = note_text[cl.note];
+    int vis = text_vis();
+    for (int i = 0; i < vis && cl.scroll + i < wl_cnt; ++i) {
+        char ln[96];
+        int k = cl.scroll + i, n = wl_n[k] < 95 ? wl_n[k] : 95;
+        for (int j = 0; j < n; ++j) ln[j] = s[wl_a[k] + j];
+        ln[n] = 0;
+        text(fb, PG_X, PG_HEAD + 8 + i * LINE_H, ln, c->text);
+    }
+    if (wl_cnt > vis) { /* where it is in the note */
+        int top = PG_HEAD + 8, span = vis * LINE_H, bar = span * vis / wl_cnt, at = (span - bar) * cl.scroll / (wl_cnt - vis);
+        rrect(fb, W - 22, top + at, 3, bar < 8 ? 8 : bar, 1.5f, &c->soft, 1, 1);
+    }
+}
+static void blit_round(unsigned *fb, int x0, int y0, const unsigned *src) { /* a preview, its corners rounded */
+    const float r = 9, hw = THUMB * 0.5f;
+    for (int y = 0; y < THUMB; ++y)
+        for (int x = 0; x < THUMB; ++x) {
+            float qx = absf((float)x + 0.5f - hw) - hw + r, qy = absf((float)y + 0.5f - hw) - hw + r;
+            float a = sat(0.5f - (len(maxf(qx, 0), maxf(qy, 0)) + minf(maxf(qx, qy), 0) - r));
+            if (a > 0) blend(&fb[(y0 + y) * W + x0 + x], unpack(src[y * THUMB + x]), a);
+        }
+}
+static void draw_gallery(const buddy *b, unsigned *fb, const pcol *c) {
+    char title[32];
+    put_name(title, bud_names[cl.gsel]);
+    page_head(fb, c, &pals[b->pal], title);
+    for (int i = 0; i < NBUD; ++i) {
+        int tx = GX + i % 3 * CELL_G + 4, ty = PG_HEAD + i / 3 * CELL_G + 4;
+        if (i == cl.gsel) rrect(fb, tx - 3, ty - 3, THUMB + 6, THUMB + 6, 12, &c->accent, 1, 1);
+        if (thumb_ok[i]) blit_round(fb, tx, ty, thumbs[i]);
+        else {
+            col g = cmix(c->bg, c->text, 0.15f);
+            char nm[24];
+            put_name(nm, bud_names[i]);
+            rrect(fb, tx, ty, THUMB, THUMB, 9, &g, 1, 1);
+            text(fb, tx + (THUMB - text_w(nm)) / 2, ty + (THUMB - FONT_H) / 2, nm, c->text);
+        }
+        if (i == cl.cur) { /* the one applied */
+            col white = C(1, 1, 1);
+            rrect(fb, tx + THUMB - 18, ty + 6, 12, 12, 6, &c->accent, 1, 1);
+            rrect(fb, tx + THUMB - 15, ty + 9, 6, 6, 3, &white, 1, 1);
+        }
+    }
+}
+/* Return's menu again, with Buddy collection under Pet: draw_menu's, in six rows */
+static int menu6_y(void) { return (H - menu_h(MENU6_ROWS)) / 2; }
+static void draw_menu6(const buddy *b, unsigned *fb) {
+    const palette *P = &pals[b->pal];
+    float in = sat(b->menu_t / 0.12f);
+    char colour[24], pet[24], chosen[32];
+    int y = menu6_y(), top = y + menu_top();
+    col ink;
+    dim(fb, 0.55f * in);
+    put(put(colour, "Colour: "), pal_names[b->pal]);
+    put(put(pet, "Tamagotchi: "), b->on_pet ? "On" : "Off");
+    put(put(chosen, "Pet: "), choice_names[b->buddy_choice]);
+    const char *rows[MENU6_ROWS] = { "Continue", colour, pet, chosen, "Buddy collection", "Quit" };
+    if (pop.style) {
+        pop_box(fb, "Buddy", rows, MENU6_ROWS, y, b->sel, in);
+        ink = cmix(pop.box, b->sel == 4 ? pop.pick_text : pop.text, in);
+    } else {
+        draw_box(fb, P, MENU_X, y, MENU_W, menu_h(MENU6_ROWS), in);
+        rows_in_box(fb, rows, MENU6_ROWS, top, b->sel, P, in);
+        ink = cmul(b->sel == 4 ? P->glow : C(.667f, .667f, .667f), in);
+    }
+    chevron(fb, MENU_X + MENU_W - 24, top + 4 * menu_row_h() + menu_row_h() / 2, ink);
+}
+static void coll_render(const buddy *b, unsigned *fb) {
+    if (!cl.page) {
+        if (!b->menu) return render(b, fb);
+        ((buddy *)b)->menu = 0; /* the scene under the menu, without draw_menu's five rows */
+        render(b, fb);
+        ((buddy *)b)->menu = 1;
+        return draw_menu6(b, fb);
+    }
+    pcol c = page_cols(&pals[b->pal]);
+    if (cl.page == PG_MAIN) draw_main(b, fb, &c);
+    else if (cl.page == PG_TEXT) draw_text(b, fb, &c);
+    else draw_gallery(b, fb, &c);
+    draw_toast(fb, &c);
+}
+
+/* ---- input ---- */
+
+static void page_back(buddy *b) {
+    cl.down = cl.gdown = 0, cl.wheel = 0;
+    if (cl.page != PG_MAIN) {
+        cl.page = PG_MAIN;
+        return;
+    }
+    cl.page = PG_NONE; /* back to the menu, on its row */
+    b->menu = 1, b->sel = 4, b->menu_t = 0, b->menu_wheel = 0, b->menu_down = 0;
+}
+static void text_open(int note) {
+    cl.page = PG_TEXT, cl.note = note, cl.scroll = 0, cl.wheel = 0;
+    wrap_text(note_text[note], W - 2 * PG_X);
+}
+static void gallery_open(void) {
+    cl.page = PG_GALLERY, cl.gsel = cl.cur >= 0 ? cl.cur : 0, cl.gdown = 0, cl.wheel = 0;
+    if (thumbs_done) return;
+    thumbs_done = 1; /* once: the nine previews, read and boxed down */
+    for (int i = 0; i < NBUD; ++i) {
+        char p[230];
+        thumb_ok[i] = !prev_load(pj(p, cl.fdir, "collection/previews/", bud_names[i], ".png"), thumbs[i]);
+    }
+}
+static void gallery_pick(buddy *b) {
+    if (!cl.on) return toast("Turn on Buddy Collection");
+    cl.cur = cl.gsel, cl.dirty = 1;
+    coll_apply(b, cl.cur, A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0));
+}
+static void main_activate(buddy *b, int row) {
+    if (row_switch[row]) coll_toggle(b, row);
+    else if (row == R_SELECT) gallery_open();
+    else text_open(row == R_NOTICE ? 0 : row == R_BOOTINFO ? 1 : 2);
+}
+static int wheel_steps(int x) { /* whole steps of the wheel, clockwise (down) positive */
+    int n = 0;
+    for (cl.wheel += (float)x; cl.wheel <= -MENU_STEP; cl.wheel += MENU_STEP) ++n;
+    for (; cl.wheel >= MENU_STEP; cl.wheel -= MENU_STEP) --n;
+    return n;
+}
+static int gcell(int x, int y) { /* the gallery's cell at a touch, else -1 */
+    int c = (x - GX) / CELL_G, r = (y - PG_HEAD) / CELL_G;
+    return x < GX || y < PG_HEAD || c > 2 || r > 2 || r * 3 + c >= NBUD ? -1 : r * 3 + c;
+}
+static void page_input(buddy *b, char kind, char what, int x, int y) {
+    int up = what == 'u', ret = kind == 'k' && up && x == KEY_RETURN, centre = kind == 'k' && up && x == KEY_CENTER;
+    if (ret) return page_back(b);
+    if (cl.page == PG_TEXT) {
+        if (centre) return page_back(b);
+        if (kind == 'w') cl.scroll += wheel_steps(x);
+        else if (kind == 't' && what == 'd') cl.ty = y, cl.sc0 = cl.scroll, cl.moved = 0;
+        else if (kind == 't' && what == 'm') {
+            cl.moved |= __builtin_abs(y - cl.ty) > 8;
+            cl.scroll = cl.sc0 - (y - cl.ty) / LINE_H;
+        } else if (kind == 't' && up && !cl.moved && y < PG_HEAD) return page_back(b);
+        text_clamp();
+    } else if (cl.page == PG_GALLERY) {
+        if (centre) gallery_pick(b);
+        else if (kind == 'w') {
+            cl.gsel += wheel_steps(x);
+            cl.gsel = cl.gsel < 0 ? 0 : cl.gsel >= NBUD ? NBUD - 1 : cl.gsel;
+        } else if (kind == 't' && what == 'd') {
+            int i = gcell(x, y);
+            cl.gdown = i + 1;
+            if (i >= 0) cl.gsel = i;
+        } else if (kind == 't' && up) {
+            if (cl.gdown && gcell(x, y) == cl.gdown - 1) gallery_pick(b);
+            else if (!cl.gdown && y < PG_HEAD) return page_back(b);
+            cl.gdown = 0;
+        }
+    } else {
+        int r = y >= PG_HEAD && (y - PG_HEAD) / PG_ROW < PG_ROWS ? (y - PG_HEAD) / PG_ROW : -1;
+        if (centre) main_activate(b, cl.sel);
+        else if (kind == 'w') {
+            cl.sel += wheel_steps(x);
+            cl.sel = cl.sel < 0 ? 0 : cl.sel >= PG_ROWS ? PG_ROWS - 1 : cl.sel;
+        } else if (kind == 't' && what == 'd') {
+            cl.down = r + 1;
+            if (r >= 0) cl.sel = r;
+        } else if (kind == 't' && up) {
+            if (cl.down && r == cl.down - 1) main_activate(b, r);
+            else if (!cl.down && y < PG_HEAD) return page_back(b);
+            cl.down = 0;
+        }
+    }
+}
+
+/* Return's menu with its sixth row: menu_input's, row 4 opening the page and Quit moved to row 5 */
+static int menu6_row(float X, float Y) {
+    float y = Y - (float)(menu6_y() + menu_top());
+    int r = y < 0 ? -1 : (int)y / menu_row_h();
+    return X >= MENU_X && X < MENU_X + MENU_W && r >= 0 && r < MENU6_ROWS ? r : -1;
+}
+static void menu6_pick(buddy *b) {
+    int s = b->sel;
+    if (s == 4) {
+        b->menu = 0, cl.page = PG_MAIN, cl.sel = 0, cl.down = 0, cl.wheel = 0;
+        return;
+    }
+    b->sel = s == 5 ? 4 : s; /* menu_pick's own Quit is its fifth row */
+    menu_pick(b);
+    if (b->menu) b->sel = s;
+}
+static void menu6_input(buddy *b, char kind, char what, int x, int y) {
+    if (kind == 'k' && what == 'u' && x == KEY_RETURN) b->menu = 0;
+    else if (kind == 'k' && what == 'u' && x == KEY_CENTER) menu6_pick(b);
+    else if (kind == 'w') {
+        b->menu_wheel += (float)x;
+        for (; b->menu_wheel <= -MENU_STEP; b->menu_wheel += MENU_STEP) b->sel += b->sel < MENU6_ROWS - 1;
+        for (; b->menu_wheel >= MENU_STEP; b->menu_wheel -= MENU_STEP) b->sel -= b->sel > 0;
+    } else if (kind == 't' && what == 'd') {
+        int r = menu6_row((float)x, (float)y);
+        b->menu_down = r + 1;
+        if (r >= 0) b->sel = r;
+    } else if (kind == 't' && what == 'u') {
+        int r = menu6_row((float)x, (float)y);
+        if (b->menu_down && r == b->menu_down - 1) menu6_pick(b);
+        else if (!b->menu_down && (x < MENU_X || x >= MENU_X + MENU_W || y < menu6_y() || y >= menu6_y() + menu_h(MENU6_ROWS)))
+            b->menu = 0; /* a tap off the box: back to it */
+        b->menu_down = 0;
+    }
+}
+/* One input datagram: the pages and the menu's six rows are ours, everything else fidget.c's */
+static void coll_input(buddy *b, const char *s) {
+    if (!cl.page && !b->menu) return input(b, s);
+    char kind = s[0], what = s[0] && s[1] == ' ' ? s[2] : 0;
+    const char *r = kind == 'w' || !what || !s[3] ? s + 1 : s + 3;
+    int x = num(&r), y = num(&r);
+    b->idle = 0;
+    if (kind == 'w') { /* a pause or a reversal starts a whole step away, as wheel_rest does the others */
+        int rest = b->rest_t >= WHEEL_REST;
+        wheel_rest(b, x);
+        if (rest || (float)x * cl.wheel < 0) cl.wheel = 0;
+    }
+    if (cl.page) page_input(b, kind, what, x, y);
+    else menu6_input(b, kind, what, x, y);
+}
+static void coll_step(float dt) {
+    if (cl.toast_t > 0) cl.toast_t -= dt;
+}
+static int coll_lively(const buddy *b) { return cl.page ? cl.toast_t > 0 : lively(b); }
