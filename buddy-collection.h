@@ -14,14 +14,8 @@
 static const char *const bud_names[NBUD] = { "Alien", "Bear", "Capy", "Cat-Girl", "Dino", "Lion", "Pink-Girl", "Robot", "Tiger" };
 
 /* The notes, as the zip's IMPORTANT.txt files have them */
-static const char *const note_title[3] = { "Important Notice", "Read me", "Read me" };
-static const char *const note_text[3] = {
-    "When in Tamagotchi mode, Buddies will change when grown up, to their angel (halo) or devil (horns) "
-    "personalities based on how well you take care of them.\n\n"
-    "For the case of Buddy Sets, some other personality traits apply for selected Buddy "
-    "personalities to better reflect their characters.\n\n"
-    "For both the boot-logos and lock screen wallpapers, their characters are based on the neutral state, "
-    "for a simplified experience.",
+static const char *const note_title[2] = { "Read me", "Read me" };
+static const char *const note_text[2] = {
     "Buddy boot-logos only have dark mode.\n\n"
     "If Q2 is set to light mode or automatic, it will still display the dark variant of the boot-logo with "
     "the selected buddy overlaid. This is normal behavior.",
@@ -37,10 +31,9 @@ static const char *const note_text[3] = {
 };
 
 enum { PG_NONE, PG_MAIN, PG_TEXT, PG_GALLERY };
-enum { R_MASTER, R_NOTICE, R_SELECT, R_BOOT, R_BOOTINFO, R_LOCK, R_LOCKINFO, PG_ROWS };
-static const char *const row_label[PG_ROWS] = { "Buddy Sets", "Important Notice", "Select Buddy", "Buddy Boot-Logo",
-                                                "Read me", "Buddy Lock Screen", "Read me" };
-static const int row_switch[PG_ROWS] = { 1, 0, 0, 1, 0, 1, 0 }; /* a switch, else a row with an arrow */
+enum { R_MASTER, R_SELECT, R_BOOT, R_BOOTINFO, R_LOCK, R_LOCKINFO, PG_ROWS };
+static const char *const row_label[PG_ROWS] = { "Buddy Sets", "Select Buddy", "Set Boot-logo", "Read me", "Set Lock screen", "Read me" };
+static const int row_switch[PG_ROWS] = { 1, 0, 1, 0, 1, 0 }; /* a switch, else a row with an arrow */
 
 #define MENU6_ROWS 6 /* Continue, Colour, Tamagotchi, Pet, Buddy Sets, Quit */
 #define PG_HEAD 36   /* the title's strip, then PG_ROWS rows of PG_ROW: 316 of the 320 */
@@ -542,7 +535,7 @@ static void gallery_pick(buddy *b) {
 static void main_activate(buddy *b, int row) {
     if (row_switch[row]) coll_toggle(b, row);
     else if (row == R_SELECT) gallery_open();
-    else text_open(row == R_NOTICE ? 0 : row == R_BOOTINFO ? 1 : 2);
+    else text_open(row == R_BOOTINFO ? 0 : 1);
 }
 static int wheel_steps(int x) { /* whole steps of the wheel, clockwise (down) positive */
     int n = 0;
