@@ -25,9 +25,7 @@ static const char *const note_text[2] = {
     "- Lock Screen: Set to ON\n- Show Time: Set to OFF\n- Layout: Default\n\n"
     "For the initial set up, it's required to go to Settings > System > Display > Lock Screen, scroll down to "
     "Custom Lock Screen and manually select the new Buddy wallpaper to activate it. Subsequent Buddy changes "
-    "will overwrite the same file, so it automatically changes with the Buddies.\n\n"
-    "Only 5 custom lock screens are allowed, so the buddy-lockscreen.jpg file may need to delete a file in "
-    "lockscreenimage folder, for it to work properly.",
+    "will overwrite the same file, so it automatically changes with the Buddies.",
 };
 
 enum { PG_NONE, PG_MAIN, PG_TEXT, PG_GALLERY };
