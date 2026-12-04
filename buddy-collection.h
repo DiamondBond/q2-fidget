@@ -3,8 +3,7 @@
  * screen. Included by buddy-collection.c after fidget.c, whose statics it uses; device build only.
  *
  * On the card (the .fidget folder's collection/ comes from this repo's collection/, see build.sh):
- *   .fidget/collection/buddies/NAME.png       the 1344 x 384 sheet, copied to .fidget/buddy.png (a file of your own
- *                                             there first becomes buddy-own.png, a boot logo of yours boot-logo-own.jpg)
+ *   .fidget/collection/buddies/NAME.png       the 1344 x 384 sheet, copied to .fidget/buddy.png
  *   .fidget/collection/previews/NAME.png      what the gallery shows
  *   .fidget/collection/boot-logos/NAME.jpg    copied to Q2Pod/boot/boot-logo.jpg
  *   .fidget/collection/lock-screens/NAME.jpg  copied to lockscreenimage/buddy-lockscreen.jpg
@@ -27,8 +26,8 @@ static const char *const note_text[2] = {
     "For the initial set up, it's required to go to Settings > System > Display > Lock Screen, scroll down to "
     "Custom Lock Screen and manually select the new Buddy wallpaper to activate it. Subsequent Buddy changes "
     "will overwrite the same file, so it automatically changes with the Buddies.\n\n"
-    "Only 5 custom lock screens are allowed. If 5 are already in the lockscreenimage folder, remove one "
-    "first: Buddy never deletes your files, and skips the lock screen until there is room.",
+    "Only 5 custom lock screens are allowed, so the buddy-lockscreen.jpg file may need to delete a file in "
+    "lockscreenimage folder, for it to work properly.",
 };
 
 enum { PG_NONE, PG_MAIN, PG_TEXT, PG_GALLERY };
@@ -41,16 +40,18 @@ static const int row_switch[PG_ROWS] = { 1, 0, 1, 0, 1, 0 }; /* a switch, else a
 #define PG_ROW 40
 #define PG_X 50      /* clear of the glass's rounded corners */
 #define LINE_H (FONT_H + 6)
+#define DIALOG_TEXT "Open Lock Screen Settings and manually select the new wallpaper to activate it."
 #define THUMB 84     /* a preview, drawn this square, in a cell of CELL_G */
 #define CELL_G 92
 #define GX ((W - 3 * CELL_G) / 2)
 #define COPY_CHUNK 16384
-#define LOCK_MAX 5   /* the Q2 takes 5 custom lock screens */
+#define LOCK_KEEP 4  /* the card's lock screens besides ours: the Q2 takes 5 */
 
 static struct {
     int page, sel, down;            /* the page, its row, the row a touch went down on, plus 1 */
     int note, scroll, ty, sc0, moved; /* the text page: which, its first line, a drag */
     int gsel, gdown;                /* the gallery's pick, the cell a touch went down on, plus 1 */
+    float dlg_t;                    /* seconds left of the lock screen's toast */
     int has_accent;                 /* Minimal's accent, read from the Q2's config */
     col accent_env;
     float wheel, toast_t;
@@ -63,7 +64,6 @@ static struct {
 #define SYS_mkdir 4039
 #define SYS_stat64 4213
 #define SYS_getdents64 4219
-#define SYS_fsync 4118
 #define O_DIRECTORY_ 0x10000
 
 static char *pj(char *out, const char *a, const char *b, const char *c, const char *d) { /* four pieces, one path */
@@ -106,7 +106,6 @@ static int fs_copy(const char *src, const char *dst) {
         total += k;
     }
     sc(SYS_close, in, 0, 0, 0, 0, 0);
-    if (out >= 0 && !bad && sc(SYS_fsync, out, 0, 0, 0, 0, 0)) bad = 1;
     if (out >= 0) sc(SYS_close, out, 0, 0, 0, 0, 0);
     if (bad || k < 0 || !total || sc(SYS_rename, (long)tmp, (long)dst, 0, 0, 0, 0)) {
         if (out >= 0) sc(SYS_unlink, (long)tmp, 0, 0, 0, 0, 0);
@@ -115,38 +114,48 @@ static int fs_copy(const char *src, const char *dst) {
     return 0;
 }
 
-/* A file's size, -1 if there is none. ponytail: stat64's layout, st_size at byte 56, is MIPS o32's */
-static long fs_size(const char *path) {
-    unsigned st[32];
-    return sc(SYS_stat64, (long)path, (long)st, 0, 0, 0, 0) ? -1 : (long)st[14];
-}
-/* Before dst first goes to ours, a file of the user's there becomes own (renamed, so nothing is lost), unless own
- * exists or the file is ours: the size of one of the collection's nine (dir, ext). ponytail: a file of the user's
- * with exactly one of those sizes reads as ours; a checksum would tell, if it ever matters */
-static int keep_own(const char *dst, const char *own, const char *dir, const char *ext) { /* 1: couldn't, so don't write */
-    char s[230];
-    long n = fs_size(dst);
-    if (n < 0 || fs_size(own) >= 0) return 0;
-    for (int i = 0; i < NBUD; ++i)
-        if (fs_size(pj(s, cl.fdir, dir, bud_names[i], ext)) == n) return 0;
-    return sc(SYS_rename, (long)dst, (long)own, 0, 0, 0, 0) != 0;
-}
-/* The files in dir that aren't ours (buddy-lockscreen.jpg): folders, sidecars (._*) and . .. left out */
-static int lock_others(const char *dir) {
+/* The files in dir but ours (buddy-lockscreen.jpg), a folder or not, with their modified times.
+ * ponytail: stat64's layout, mtime at byte 72, is MIPS o32's; the first 64 only */
+#define LS_MAX 64
+static char ls_name[LS_MAX][40];
+static unsigned ls_time[LS_MAX];
+static unsigned char ls_buf[2048];
+static int ls_list(const char *dir) {
     int n = 0;
     long fd = sc(SYS_open, (long)dir, O_CLOEXEC | O_DIRECTORY_, 0, 0, 0, 0);
     if (fd < 0) return 0;
-    for (long k; (k = sc(SYS_getdents64, fd, (long)copybuf, COPY_CHUNK, 0, 0, 0)) > 0;)
-        for (long o = 0; o + 20 <= k;) {
-            const unsigned char *d = copybuf + o;
-            const char *nm = (const char *)d + 19;
+    for (long k; n < LS_MAX && (k = sc(SYS_getdents64, fd, (long)ls_buf, sizeof ls_buf, 0, 0, 0)) > 0;)
+        for (long o = 0; o + 20 <= k && n < LS_MAX;) {
+            const unsigned char *d = ls_buf + o;
             unsigned reclen = (unsigned)(d[16] | d[17] << 8);
+            const char *nm = (const char *)d + 19;
             if (reclen < 20) break;
             o += reclen;
-            n += d[18] != 4 && nm[0] != '.' && !same(nm, "buddy-lockscreen.jpg.tmp"); /* a copy a power cut left */
+            if (d[18] == 4 || same(nm, ".") || same(nm, "..") || same(nm, "buddy-lockscreen.jpg")) continue;
+            char full[260];
+            unsigned st[32];
+            int ok = sc(SYS_stat64, (long)pj(full, dir, nm, "", ""), (long)st, 0, 0, 0, 0) == 0;
+            if (ok && (st[6] & 0170000u) == 0040000u) continue;
+            int i = 0;
+            for (; nm[i] && i < 39; ++i) ls_name[n][i] = nm[i];
+            ls_name[n][i] = 0, ls_time[n++] = ok ? st[18] : 0;
         }
     sc(SYS_close, fd, 0, 0, 0, 0, 0);
     return n;
+}
+/* Room for ours: the oldest of the rest go until only LOCK_KEEP are left. How many went (the caller needn't say) */
+static int lock_prune(const char *dir) {
+    int n = ls_list(dir), removed = 0;
+    while (n > LOCK_KEEP) {
+        int o = 0;
+        char full[260];
+        for (int i = 1; i < n; ++i)
+            if (ls_time[i] < ls_time[o]) o = i;
+        removed += sc(SYS_unlink, (long)pj(full, dir, ls_name[o], "", ""), 0, 0, 0, 0, 0) == 0;
+        for (int i = o; i + 1 < n; ++i) put(ls_name[i], ls_name[i + 1]), ls_time[i] = ls_time[i + 1];
+        --n;
+    }
+    return removed;
 }
 
 /* ---- what's kept, and where ---- */
@@ -183,16 +192,14 @@ static void toast(const char *s) {
 #define A_SHEET 1
 #define A_BOOT 2
 #define A_LOCK 4
-/* Buddy i's sheet as buddy.png (and shown now), its boot-logo and its lock screen, as parts say.
- * Whether the sheet part, if asked, was copied */
-static int coll_apply(buddy *b, int i, int parts) {
-    char s[230], d[230], o[230];
-    int miss = 0, fail = 0, full = 0, ok = 1, r;
+/* Buddy i's sheet as buddy.png (and shown now), its boot-logo and its lock screen, as parts say */
+static void coll_apply(buddy *b, int i, int parts) {
+    char s[230], d[230];
+    int miss = 0, fail = 0, r;
     if (parts & A_SHEET) {
         fs_mkdir(cl.fdir);
-        r = keep_own(sheet_path, pj(o, cl.fdir, "buddy-own.png", "", ""), "collection/buddies/", ".png") ? 2 :
-            fs_copy(pj(s, cl.fdir, "collection/buddies/", bud_names[i], ".png"), sheet_path);
-        miss += r == 1, fail += r == 2, ok = !r;
+        r = fs_copy(pj(s, cl.fdir, "collection/buddies/", bud_names[i], ".png"), sheet_path);
+        miss += r == 1, fail += r == 2;
         if (!r) { /* Pet becomes Custom, and the sheet is read again */
             b->buddy_choice = CHOICE_CUSTOM;
             if (b->showing == CHOICE_CUSTOM) load_shown_sheet(b);
@@ -202,36 +209,24 @@ static int coll_apply(buddy *b, int i, int parts) {
     if (parts & A_BOOT) {
         fs_mkdir(pj(d, cl.sdroot, "Q2Pod", "", ""));
         fs_mkdir(pj(d, cl.sdroot, "Q2Pod/boot", "", ""));
-        pj(d, cl.sdroot, "Q2Pod/boot/boot-logo.jpg", "", "");
-        r = keep_own(d, pj(o, cl.sdroot, "Q2Pod/boot/boot-logo-own.jpg", "", ""), "collection/boot-logos/", ".jpg") ? 2 :
-            fs_copy(pj(s, cl.fdir, "collection/boot-logos/", bud_names[i], ".jpg"), d);
+        r = fs_copy(pj(s, cl.fdir, "collection/boot-logos/", bud_names[i], ".jpg"), pj(d, cl.sdroot, "Q2Pod/boot/boot-logo.jpg", "", ""));
         miss += r == 1, fail += r == 2;
     }
     if (parts & A_LOCK) {
         fs_mkdir(pj(d, cl.sdroot, "lockscreenimage", "", ""));
-        if (fs_size(pj(o, cl.sdroot, "lockscreenimage/buddy-lockscreen.jpg", "", "")) < 0 &&
-            lock_others(pj(d, cl.sdroot, "lockscreenimage/", "", "")) >= LOCK_MAX)
-            full = 1; /* the Q2 takes 5, and none of the user's goes */
-        else {
-            r = fs_copy(pj(s, cl.fdir, "collection/lock-screens/", bud_names[i], ".jpg"), o);
-            miss += r == 1, fail += r == 2;
-        }
+        lock_prune(pj(d, cl.sdroot, "lockscreenimage/", "", ""));
+        r = fs_copy(pj(s, cl.fdir, "collection/lock-screens/", bud_names[i], ".jpg"), pj(d, cl.sdroot, "lockscreenimage/buddy-lockscreen.jpg", "", ""));
+        miss += r == 1, fail += r == 2;
     }
-    if (miss) toast("File missing");
-    else if (fail) toast("Can't write to the card");
-    else if (full) toast("Lock screens are full: remove one");
-    else if (parts == A_LOCK) { /* the Q2 still has to be told to use the wallpaper */
-        toast("Pick it in Lock Screen settings");
-        cl.toast_t = 6.0f;
-    } else {
-        put(put(cl.toast, "Applied: "), bud_names[i]);
-        cl.toast_t = 2.4f;
-    }
-    return ok;
+    if (miss) return toast("File missing");
+    if (fail) return toast("Can't write to the card");
+    put(put(cl.toast, "Applied: "), bud_names[i]);
+    cl.toast_t = 2.4f;
 }
 static void coll_toggle(buddy *b, int row) {
     int *f = row == R_MASTER ? &cl.on : row == R_BOOT ? &cl.boot : &cl.lock;
     *f = !*f, cl.dirty = 1;
+    if (*f && row == R_LOCK) cl.dlg_t = 4.0f; /* the Q2 still has to be told to use the wallpaper */
     if (!*f) return;
     if (!cl.on) return toast("Turn on Buddy Sets");
     if (cl.cur < 0) return toast("Pick a buddy first");
@@ -328,6 +323,45 @@ static const char *prev_load(const char *path, unsigned *out) {
     const char *why = png_decode(path);
     if (!why) img_scale(out, THUMB);
     return why;
+}
+
+/* ---- the toy's own pictures, 32 x 32 with a clear background, over the stock ones while Buddy Sets has a custom
+ * buddy showing: collection/poop.png, and meal.png and snack.png, the food that drops into its mouth ---- */
+
+#define ART 32
+enum { A_POOP, A_MEAL, A_SNACK, ARTS };
+static const char *const art_file[ARTS] = { "collection/poop.png", "collection/meal.png", "collection/snack.png" };
+static unsigned art_px[ARTS][ART * ART];
+static int art_state[ARTS]; /* 0 not tried, 1 loaded, 2 none */
+static int art_ready(int k) {
+    if (!art_state[k]) {
+        char p[230];
+        art_state[k] = png_decode(pj(p, cl.fdir, art_file[k], "", "")) ? 2 : 1;
+        if (art_state[k] == 1) img_scale(art_px[k], ART);
+    }
+    return art_state[k] == 1;
+}
+static int art_mine(const buddy *b) { /* the toy's pictures are ours to draw: Buddy Sets on, a custom buddy, no pop-up over them */
+    return cl.on && b->showing == CHOICE_CUSTOM && b->on_pet && !b->stats && !b->tm.gone;
+}
+static void draw_art(unsigned *fb, int k, int cx, int cy) { /* centred at (cx, cy) */
+    for (int y = 0; y < ART; ++y)
+        for (int x = 0; x < ART; ++x) {
+            int X = cx - ART / 2 + x, Y = cy - ART / 2 + y;
+            unsigned p = art_px[k][y * ART + x];
+            float a = (float)(p >> 24) * (1 / 255.0f);
+            if (a <= 0 || X < 0 || Y < 0 || X >= W || Y >= H) continue;
+            col u = unpack(p);
+            blend(&fb[Y * W + X], C(u.r / a, u.g / a, u.b / a), a);
+        }
+}
+/* the poops and the food as draw_pet_under and draw_pet place them */
+static void draw_art_over(const buddy *b, unsigned *fb, int poops, int food) {
+    for (int i = 0; poops && i < b->tm.poops; ++i) draw_art(fb, A_POOP, i < 2 ? 48 + i * 36 : 327 - (i - 2) * 36, 244);
+    if (food) {
+        float k = 1 - b->gift_t / 0.6f, S = size_of(b);
+        draw_art(fb, b->gift == I_MEAL ? A_MEAL : A_SNACK, (int)b->x, (int)mixf(b->y - 140 * S - 30, b->y - 10 * S, k * k));
+    }
 }
 
 /* ---- the text page: a note, wrapped to the screen ---- */
@@ -558,13 +592,50 @@ static void draw_menu6(const buddy *b, unsigned *fb) {
     if (pop.style != POP_CLASSIC || b->sel == 4) /* Classic's arrow shows on the chosen row only */
         chevron(fb, MENU_X + MENU_W - 24, top + 4 * menu_row_h() + menu_row_h() / 2, ink);
 }
+/* The lock screen's reminder, as the App Store's "... is ready" is shown: Q2 Pod leaves the toast stock's, a small dark
+ * rounded box in the middle of the screen with white text, no title and no button, that goes by itself. */
+static int maxi(int a, int b) { return a > b ? a : b; }
+static void draw_reminder(unsigned *fb, const pcol *c) {
+    int w = 0, n, lh = LINE_H;
+    int light = c->bg.r * .3f + c->bg.g * .59f + c->bg.b * .11f > 0.5f; /* Light Mode: a pale box with dark ink */
+    wrap_text(DIALOG_TEXT, MENU_W - 56);
+    n = wl_cnt;
+    for (int i = 0; i < n; ++i) {
+        char ln[64];
+        int k = wl_n[i] < 63 ? wl_n[i] : 63;
+        for (int j = 0; j < k; ++j) ln[j] = DIALOG_TEXT[wl_a[i] + j];
+        ln[k] = 0;
+        w = maxi(w, text_w(ln));
+    }
+    int bw = w + 36, bh = n * lh + 24, x = (W - bw) / 2, y = (H - bh) / 2;
+    col fill = light ? C(.97f, .97f, .97f) : C(.10f, .10f, .10f), edge = light ? C(.70f, .70f, .70f) : C(.28f, .28f, .28f);
+    col ink = light ? C(.08f, .08f, .08f) : C(1, 1, 1);
+    rrect(fb, x - 1, y - 1, bw + 2, bh + 2, 15, &edge, 1, 0.95f);
+    rrect(fb, x, y, bw, bh, 14, &fill, 1, 0.95f);
+    for (int i = 0; i < n; ++i) {
+        char ln[64];
+        int k = wl_n[i] < 63 ? wl_n[i] : 63;
+        for (int j = 0; j < k; ++j) ln[j] = DIALOG_TEXT[wl_a[i] + j];
+        ln[k] = 0;
+        text(fb, (W - text_w(ln)) / 2, y + 12 + i * lh, ln, ink);
+    }
+}
 static void coll_render(const buddy *b, unsigned *fb) {
     if (!cl.page) {
-        buddy *m = (buddy *)b; /* render is const: the menu is ours to hold back for one call */
-        int menu = b->menu;
+        buddy *m = (buddy *)b; /* render is const: the menu and the food are ours to hold back for one call */
+        int menu = b->menu, mine = art_mine(b), gift_t = b->gift_t > 0;
+        int own_poops = mine && b->tm.poops > 0 && art_ready(A_POOP);
+        int own_food = mine && gift_t && art_ready(b->gift == I_MEAL ? A_MEAL : A_SNACK);
+        float food_t = b->gift_t;
+        /* The stock poops stay in the pet's count, so its "!" and the Clean button still call for them; only their
+         * stamp is blanked for this frame (marked made, and empty), then left to be made again. */
+        if (own_poops) stamp_made[I_POOP] = 1, memset(stamps[I_POOP], 0, sizeof stamps[I_POOP]);
+        if (own_food) m->gift_t = 0;
         m->menu = 0; /* the scene under the menu, without draw_menu's five rows */
         render(b, fb);
-        m->menu = menu;
+        m->menu = menu, m->gift_t = food_t;
+        if (own_poops) stamp_made[I_POOP] = 0;
+        if (own_poops || own_food) draw_art_over(b, fb, own_poops, own_food);
         if (menu) draw_menu6(b, fb);
         return;
     }
@@ -573,6 +644,7 @@ static void coll_render(const buddy *b, unsigned *fb) {
     else if (cl.page == PG_TEXT) draw_text(b, fb, &c);
     else draw_gallery(b, fb, &c);
     draw_toast(fb, &c);
+    if (cl.dlg_t > 0) draw_reminder(fb, &c);
 }
 
 /* ---- input ---- */
@@ -601,7 +673,8 @@ static void gallery_open(void) {
 }
 static void gallery_pick(buddy *b) {
     if (!cl.on) return toast("Turn on Buddy Sets");
-    if (coll_apply(b, cl.gsel, A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0))) cl.cur = cl.gsel, cl.dirty = 1;
+    cl.cur = cl.gsel, cl.dirty = 1;
+    coll_apply(b, cl.cur, A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0));
 }
 static void main_activate(buddy *b, int row) {
     if (row_switch[row]) coll_toggle(b, row);
@@ -751,5 +824,6 @@ static void coll_minimal_accent(void) {
 }
 static void coll_step(float dt) {
     if (cl.toast_t > 0) cl.toast_t -= dt;
+    if (cl.dlg_t > 0) cl.dlg_t -= dt;
 }
-static int coll_lively(const buddy *b) { return cl.page ? cl.toast_t > 0 : lively(b); }
+static int coll_lively(const buddy *b) { return cl.page ? cl.toast_t > 0 || cl.dlg_t > 0 : lively(b); }
