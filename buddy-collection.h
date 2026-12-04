@@ -52,7 +52,7 @@ static struct {
     int note, scroll, ty, sc0, moved; /* the text page: which, its first line, a drag */
     int gsel, gdown;                /* the gallery's pick, the cell a touch went down on, plus 1 */
     float dlg_t;                    /* seconds left of the lock screen's toast */
-    int has_accent;                 /* Minimal's accent, when the firmware hands it over */
+    int has_accent;                 /* Minimal's accent, read from the Q2's config */
     col accent_env;
     float wheel, toast_t;
     int on, boot, lock, cur, dirty; /* the switches, the buddy applied (-1 none), settings to keep */
@@ -405,7 +405,7 @@ static pcol page_cols(const palette *P) { /* Q2 Pod's pop-up colours, else Buddy
         c.accent = pop.style == POP_CLASSIC ? pop.band[POP_ROW / 2] : pop.pick;
     } else
         c.bg = C(.07f, .07f, .07f), c.text = C(.667f, .667f, .667f), c.accent = c.ontext = P->glow;
-    if (pop.style == POP_MINIMAL && cl.has_accent) c.accent = cl.accent_env; /* Minimal's pick is its dot, not its accent */
+    if (pop.style == POP_MINIMAL && cl.has_accent) c.accent = cl.accent_env; /* Minimal's pick is its dot, not its accent: coll_minimal_accent's */
     c.soft = cmix(c.bg, c.text, 0.55f);
     return c;
 }
@@ -770,16 +770,42 @@ static void coll_input(buddy *b, const char *s) {
     if (cl.page) page_input(b, kind, what, x, y);
     else menu6_input(b, kind, what, x, y);
 }
-/* Q2_POPUP's value, for the one field Q2 Pod's Minimal doesn't carry in its six: a seventh colour after them, the
- * accent, when the firmware sends it (the colours pop_read took, ignoring what follows) */
-static void coll_pop_extra(const char *s) {
-    col skip;
+/* Minimal's accent. Q2_POPUP's six colours carry Modern's (its pick is the bar) but not Minimal's, whose pick is the dot,
+ * black or white: its switches take the accent's light tone (patch/offsets.inc ACCENTS, third column), and the accent
+ * is the stock config.ini's IPOD / MINIMAL_ACCENT, a decimal in that table's order (missing: Graphite, the default) */
+static const char *config_ini = "/mnt/data/config.ini";
+static const unsigned accent_light[11] = { 0x6e6e6e, 0xeb2f56, 0x30929b, 0x9a8446, 0x447cdd, 0xcb681e,
+                                           0x9d4f7a, 0x6e6e6e, 0x778e4c, 0x447cdd, 0xc96396 };
+static int ci_eq(const char *s, const char *w, int n) { /* s starts with w, either case */
+    for (int i = 0; i < n; ++i) {
+        char a = s[i], b = w[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+        if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+        if (a != b) return 0;
+    }
+    return 1;
+}
+static void coll_minimal_accent(void) {
     cl.has_accent = 0;
-    if (!s || pop.style != POP_MINIMAL) return;
-    while (*s && *s != ' ') ++s;
-    for (int i = 0; i < 6; ++i)
-        if (!(s = hex_col(s, &skip))) return;
-    cl.has_accent = hex_col(s, &cl.accent_env) != 0;
+    if (pop.style != POP_MINIMAL) return;
+    long n = fs_read_all(config_ini, copybuf, COPY_CHUNK - 1);
+    int in = 0, val = 0;
+    if (n > 0) {
+        copybuf[n] = 0;
+        for (const char *p = (const char *)copybuf; *p;) {
+            const char *e = p, *q = p;
+            while (*e && *e != '\n') ++e;
+            while (q < e && (*q == ' ' || *q == '\t')) ++q;
+            if (*q == '[') in = ci_eq(q + 1, "ipod]", 5);
+            else if (in && e - q > 14 && ci_eq(q, "minimal_accent", 14)) {
+                const char *v = q + 14;
+                while (v < e && (*v == ' ' || *v == '\t' || *v == '=')) ++v;
+                for (val = 0; v < e && *v >= '0' && *v <= '9'; ++v) val = val * 10 + (*v - '0');
+            }
+            p = *e ? e + 1 : e;
+        }
+    }
+    if (val >= 0 && val < 11) cl.accent_env = unpack(accent_light[val]), cl.has_accent = 1;
 }
 static void coll_step(float dt) {
     if (cl.toast_t > 0) cl.toast_t -= dt;

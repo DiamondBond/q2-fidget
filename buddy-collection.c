@@ -36,7 +36,7 @@ int main(int argc, char **argv) {
     for (char **e = argv + argc + 1; *e; ++e) { /* the environment, after argv's NULL */
         const char *v = *e, *k = "Q2_POPUP=";
         while (*k && *v == *k) ++v, ++k;
-        if (!*k) pop_read(v), coll_pop_extra(v);
+        if (!*k) pop_read(v);
     }
     paths(argc > 0 ? argv[0] : "");
     coll_paths();
@@ -44,6 +44,7 @@ int main(int argc, char **argv) {
     app.now = now_s();
     load(&app);
     coll_load();
+    coll_minimal_accent();
     int pal = app.pal, on_pet = app.on_pet, buddy_choice = app.buddy_choice;
     long long last = now_ms(), acc = 0, next = last, saved = last;
     while (!app.quit) {
