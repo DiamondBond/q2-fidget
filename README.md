@@ -63,7 +63,8 @@ The menu's **Buddy Sets** row opens a page with nine buddies to pick from. Turn 
 | Set Lock Screen | The buddy's lock screen as `lockscreenimage/buddy-lockscreen.jpg` on the card |
 
 The first time, your own `buddy.png` is kept as `.fidget/buddy-own.png` and your own boot logo as
-`Q2Pod/boot/boot-logo-own.jpg`. Nothing in `lockscreenimage` is ever deleted: the Q2 takes 5 lock screens, so
+`Q2Pod/boot/boot-logo-own.jpg`. Only that first one is kept: a `buddy.png` you paint later is replaced by the
+next pick. Nothing in `lockscreenimage` is ever deleted: the Q2 takes 5 lock screens, so
 with 5 of yours already there, remove one first.
 
 Turning a switch Off only stops later copies; the picture stays where it is. To get yours back, delete the
@@ -74,7 +75,8 @@ lock screen needs a one-time pick in Settings > System > Display > Lock Screen, 
 
 Paint your own and Buddy shows it instead of the ghost: save it as `buddy.png` in the `.fidget` folder on the
 microSD card, beside `q2-fidget`, then open Buddy and pick **Pet: Custom** in the menu. (`.fidget` is hidden
-on a Mac; Cmd+Shift+. in Finder shows it.) Updates keep it, and [Buddy Sets](#buddy-sets) keeps it as `buddy-own.png` before it writes its own; App Store → Remove deletes it with the folder.
+on a Mac; Cmd+Shift+. in Finder shows it.) Updates keep it, and [Buddy Sets](#buddy-sets) keeps it as `buddy-own.png`
+before it writes its own; App Store → Remove deletes it with the folder.
 Frosty is a snowman Buddy draws itself, shown by **Pet: Frosty**, or by **Pet: Auto** in December to
 February by the UTC date. That is the northern winter, so south of the equator pick **Pet: Kasper** to
 keep the ghost all year.

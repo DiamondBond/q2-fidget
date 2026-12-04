@@ -123,13 +123,13 @@ static long fs_size(const char *path) {
 /* Before dst first goes to ours, a file of the user's there becomes own (renamed, so nothing is lost), unless own
  * exists or the file is ours: the size of one of the collection's nine (dir, ext). ponytail: a file of the user's
  * with exactly one of those sizes reads as ours; a checksum would tell, if it ever matters */
-static void keep_own(const char *dst, const char *own, const char *dir, const char *ext) {
+static int keep_own(const char *dst, const char *own, const char *dir, const char *ext) { /* 1: couldn't, so don't write */
     char s[230];
     long n = fs_size(dst);
-    if (n < 0 || fs_size(own) >= 0) return;
+    if (n < 0 || fs_size(own) >= 0) return 0;
     for (int i = 0; i < NBUD; ++i)
-        if (fs_size(pj(s, cl.fdir, dir, bud_names[i], ext)) == n) return;
-    sc(SYS_rename, (long)dst, (long)own, 0, 0, 0, 0);
+        if (fs_size(pj(s, cl.fdir, dir, bud_names[i], ext)) == n) return 0;
+    return sc(SYS_rename, (long)dst, (long)own, 0, 0, 0, 0) != 0;
 }
 /* The files in dir that aren't ours (buddy-lockscreen.jpg): folders, sidecars (._*) and . .. left out */
 static int lock_others(const char *dir) {
@@ -143,7 +143,7 @@ static int lock_others(const char *dir) {
             unsigned reclen = (unsigned)(d[16] | d[17] << 8);
             if (reclen < 20) break;
             o += reclen;
-            n += d[18] != 4 && nm[0] != '.' && !same(nm, "buddy-lockscreen.jpg");
+            n += d[18] != 4 && nm[0] != '.' && !same(nm, "buddy-lockscreen.jpg.tmp"); /* a copy a power cut left */
         }
     sc(SYS_close, fd, 0, 0, 0, 0, 0);
     return n;
@@ -190,8 +190,8 @@ static int coll_apply(buddy *b, int i, int parts) {
     int miss = 0, fail = 0, full = 0, ok = 1, r;
     if (parts & A_SHEET) {
         fs_mkdir(cl.fdir);
-        keep_own(sheet_path, pj(o, cl.fdir, "buddy-own.png", "", ""), "collection/buddies/", ".png");
-        r = fs_copy(pj(s, cl.fdir, "collection/buddies/", bud_names[i], ".png"), sheet_path);
+        r = keep_own(sheet_path, pj(o, cl.fdir, "buddy-own.png", "", ""), "collection/buddies/", ".png") ? 2 :
+            fs_copy(pj(s, cl.fdir, "collection/buddies/", bud_names[i], ".png"), sheet_path);
         miss += r == 1, fail += r == 2, ok = !r;
         if (!r) { /* Pet becomes Custom, and the sheet is read again */
             b->buddy_choice = CHOICE_CUSTOM;
@@ -203,8 +203,8 @@ static int coll_apply(buddy *b, int i, int parts) {
         fs_mkdir(pj(d, cl.sdroot, "Q2Pod", "", ""));
         fs_mkdir(pj(d, cl.sdroot, "Q2Pod/boot", "", ""));
         pj(d, cl.sdroot, "Q2Pod/boot/boot-logo.jpg", "", "");
-        keep_own(d, pj(o, cl.sdroot, "Q2Pod/boot/boot-logo-own.jpg", "", ""), "collection/boot-logos/", ".jpg");
-        r = fs_copy(pj(s, cl.fdir, "collection/boot-logos/", bud_names[i], ".jpg"), d);
+        r = keep_own(d, pj(o, cl.sdroot, "Q2Pod/boot/boot-logo-own.jpg", "", ""), "collection/boot-logos/", ".jpg") ? 2 :
+            fs_copy(pj(s, cl.fdir, "collection/boot-logos/", bud_names[i], ".jpg"), d);
         miss += r == 1, fail += r == 2;
     }
     if (parts & A_LOCK) {
