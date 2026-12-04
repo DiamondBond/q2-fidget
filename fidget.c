@@ -2355,7 +2355,8 @@ static int now_s(void) {
 }
 
 /* Kept beside the binary: "<dir>/state", the colour's digit, Tamagotchi's, and the pet's
- * choice as a third byte; "<dir>/pet", the pet; and the user's own "<dir>/buddy.png", read only */
+ * choice as a third byte; "<dir>/pet", the pet; and "<dir>/buddy.png", the user's own, read only here
+ * (Buddy Sets may replace it, after keeping the user's as buddy-own.png) */
 static char state_path[200], pet_path[200], pet_new[200], sheet_path[200];
 static void paths(const char *argv0) {
     int n = 0, slash = -1;
@@ -2419,6 +2420,7 @@ static void save_pet(const tama *g) {
 
 static buddy bud;
 
+/* buddy-collection.c mirrors this loop and the menu, so a change here goes there too */
 int main(int argc, char **argv) {
     unsigned var[40], fix[17];
     int fb = (int)sc(SYS_open, (long)"/dev/fb0", O_RDWR | O_CLOEXEC, 0, 0, 0, 0);

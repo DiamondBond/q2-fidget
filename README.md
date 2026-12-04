@@ -18,6 +18,7 @@ shows how to use it, and how to paint your own buddy step by step.
 | Change its colour, turn on Tamagotchi, or quit | Press Return for the menu |
 | Pick a pet | Press Return for the menu, then the Pet row: Auto, Kasper (the ghost), Frosty or Custom |
 | Make it your own | Paint a `buddy.png` (see [Your own buddy](#your-own-buddy)) |
+| Pick a buddy, boot logo and lock screen | Press Return for the menu, then Buddy Sets (see [Buddy Sets](#buddy-sets)) |
 
 The menu looks like the pop-ups of Q2 Pod's own games in your theme, Minimal, Modern or Classic, Light Mode
 too (Q2 Pod 1.8.1 or later; earlier, Buddy's own dark box in its colour).
@@ -51,11 +52,29 @@ A need left unanswered for an hour is one care mistake. An Adult raised with at 
 mistake and 50% discipline wears a halo; one with five or more grows horns. Starving or sick for about three
 days awake, it floats away, and Centre brings the next egg.
 
+## Buddy Sets
+
+The menu's **Buddy Sets** row opens a page with nine buddies to pick from. Turn **Buddy Sets** on first, then:
+
+| Row | Writes |
+| --- | --- |
+| Select Buddy | The buddy's sheet as `.fidget/buddy.png`, and **Pet: Custom** shows it |
+| Set Boot Logo | The buddy's boot logo as `Q2Pod/boot/boot-logo.jpg` on the card |
+| Set Lock Screen | The buddy's lock screen as `lockscreenimage/buddy-lockscreen.jpg` on the card |
+
+The first time, your own `buddy.png` is kept as `.fidget/buddy-own.png` and your own boot logo as
+`Q2Pod/boot/boot-logo-own.jpg`. Nothing in `lockscreenimage` is ever deleted: the Q2 takes 5 lock screens, so
+with 5 of yours already there, remove one first.
+
+Turning a switch Off only stops later copies; the picture stays where it is. To get yours back, delete the
+picture, or rename the `-own` file back. The boot logo shows from the next power-on after the card is mounted. The
+lock screen needs a one-time pick in Settings > System > Display > Lock Screen, at Custom Lock Screen.
+
 ## Your own buddy
 
 Paint your own and Buddy shows it instead of the ghost: save it as `buddy.png` in the `.fidget` folder on the
 microSD card, beside `q2-fidget`, then open Buddy and pick **Pet: Custom** in the menu. (`.fidget` is hidden
-on a Mac; Cmd+Shift+. in Finder shows it.) Updates keep it; App Store → Remove deletes it with the folder.
+on a Mac; Cmd+Shift+. in Finder shows it.) Updates keep it, and [Buddy Sets](#buddy-sets) keeps it as `buddy-own.png` before it writes its own; App Store → Remove deletes it with the folder.
 Frosty is a snowman Buddy draws itself, shown by **Pet: Frosty**, or by **Pet: Auto** in December to
 February by the UTC date. That is the northern winter, so south of the equator pick **Pet: Kasper** to
 keep the ghost all year.
