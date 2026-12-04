@@ -8,6 +8,7 @@
  *   .fidget/collection/previews/NAME.png      what the gallery shows
  *   .fidget/collection/boot-logos/NAME.jpg    copied to Q2Pod/boot/boot-logo.jpg
  *   .fidget/collection/lock-screens/NAME.jpg  copied to lockscreenimage/buddy-lockscreen.jpg
+ *   .fidget/collection/Poop.png, Meal.png, Snack.png  the pet's poop and food, Buddy Sets on and Pet: Custom
  *   .fidget/collection.cfg                    the switches and the pick, 4 bytes
  * The card's root is the folder above .fidget. */
 
@@ -330,6 +331,47 @@ static const char *prev_load(const char *path, unsigned *out) {
     return why;
 }
 
+/* ---- the toy's own pictures, 32 x 32 with a clear background, over the stock ones while Buddy Sets has a custom
+ * buddy showing: collection/Poop.png, and Meal.png and Snack.png, the food that drops into its mouth ---- */
+
+#define ART 32
+enum { A_POOP, A_MEAL, A_SNACK, ARTS };
+static const char *const art_file[ARTS] = { "collection/Poop.png", "collection/Meal.png", "collection/Snack.png" };
+static unsigned art_px[ARTS][ART * ART];
+static int art_state[ARTS]; /* 0 not tried, 1 loaded, 2 none */
+static int art_ready(int k) {
+    if (!art_state[k]) {
+        char p[230];
+        art_state[k] = png_decode(pj(p, cl.fdir, art_file[k], "", "")) ? 2 : 1;
+        if (art_state[k] == 1) img_scale(art_px[k], ART);
+    }
+    return art_state[k] == 1;
+}
+static int art_mine(const buddy *b) { /* the toy's pictures are ours to draw: Buddy Sets on, a custom buddy, no pop-up over them */
+    return cl.on && b->showing == CHOICE_CUSTOM && b->on_pet && !b->stats && !b->tm.gone;
+}
+static void draw_art(unsigned *fb, int k, int cx, int cy, float lit) { /* centred at (cx, cy) */
+    for (int y = 0; y < ART; ++y)
+        for (int x = 0; x < ART; ++x) {
+            int X = cx - ART / 2 + x, Y = cy - ART / 2 + y;
+            unsigned p = art_px[k][y * ART + x];
+            float a = (float)(p >> 24) * (1 / 255.0f);
+            if (a <= 0 || X < 0 || Y < 0 || X >= W || Y >= H) continue;
+            col u = unpack(p); /* premultiplied */
+            blend(&fb[Y * W + X], C(u.r / a * lit, u.g / a * lit, u.b / a * lit), a);
+        }
+}
+/* The poops and the food where draw_pet_under and draw_pet put them. ponytail: drawn after render, so over the
+ * buddy where the stock poop goes under it; a hook in render() fixes that if it ever shows */
+static void draw_art_over(const buddy *b, unsigned *fb, int poops, int food) {
+    float lit = b->tm.dark ? 0.2f : 1; /* render's dim(fb, 0.8f) with the light off */
+    for (int i = 0; poops && i < b->tm.poops; ++i) draw_art(fb, A_POOP, i < 2 ? 48 + i * 36 : 327 - (i - 2) * 36, 244, lit);
+    if (food) {
+        float k = 1 - b->gift_t / 0.6f, S = size_of(b);
+        draw_art(fb, b->gift == I_MEAL ? A_MEAL : A_SNACK, (int)b->x, (int)mixf(b->y - 140 * S - 30, b->y - 10 * S, k * k), lit);
+    }
+}
+
 /* ---- the text page: a note, wrapped to the screen ---- */
 
 #define WL_MAX 128
@@ -560,11 +602,20 @@ static void draw_menu6(const buddy *b, unsigned *fb) {
 }
 static void coll_render(const buddy *b, unsigned *fb) {
     if (!cl.page) {
-        buddy *m = (buddy *)b; /* render is const: the menu is ours to hold back for one call */
-        int menu = b->menu;
+        buddy *m = (buddy *)b; /* render is const: the menu and the food are ours to hold back for one call */
+        int menu = b->menu, mine = art_mine(b);
+        int own_poops = mine && b->tm.poops > 0 && art_ready(A_POOP);
+        int own_food = mine && b->gift_t > 0 && art_ready(b->gift == I_MEAL ? A_MEAL : A_SNACK);
+        float food_t = b->gift_t;
+        /* The stock poops stay in the pet's count, so its "!" and the Clean button still call for them; only their
+         * stamp is blanked for this frame (marked made, and empty), then left to be made again. */
+        if (own_poops) stamp_made[I_POOP] = 1, memset(stamps[I_POOP], 0, sizeof stamps[I_POOP]);
+        if (own_food) m->gift_t = 0;
         m->menu = 0; /* the scene under the menu, without draw_menu's five rows */
         render(b, fb);
-        m->menu = menu;
+        m->menu = menu, m->gift_t = food_t;
+        if (own_poops) stamp_made[I_POOP] = 0;
+        if (own_poops || own_food) draw_art_over(b, fb, own_poops, own_food);
         if (menu) draw_menu6(b, fb);
         return;
     }

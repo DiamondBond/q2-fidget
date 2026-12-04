@@ -71,6 +71,9 @@ Turning a switch Off only stops later copies; the picture stays where it is. To 
 picture, or rename the `-own` file back. The boot logo shows from the next power-on after the card is mounted. The
 lock screen needs a one-time pick in Settings > System > Display > Lock Screen, at Custom Lock Screen.
 
+With Buddy Sets on and **Pet: Custom** showing, the pet's poop, meal and snack are drawn from
+`.fidget/collection/Poop.png`, `Meal.png` and `Snack.png`.
+
 ## Your own buddy
 
 Paint your own and Buddy shows it instead of the ghost: save it as `buddy.png` in the `.fidget` folder on the
