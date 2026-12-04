@@ -36,7 +36,7 @@ int main(int argc, char **argv) {
     for (char **e = argv + argc + 1; *e; ++e) { /* the environment, after argv's NULL */
         const char *v = *e, *k = "Q2_POPUP=";
         while (*k && *v == *k) ++v, ++k;
-        if (!*k) pop_read(v);
+        if (!*k) pop_read(v), coll_pop_extra(v);
     }
     paths(argc > 0 ? argv[0] : "");
     coll_paths();

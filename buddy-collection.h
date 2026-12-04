@@ -14,25 +14,25 @@
 static const char *const bud_names[NBUD] = { "Alien", "Bear", "Blossom", "Capy", "Dino", "Kitten", "Lion", "Robot", "Tiger" }; /* shown, and the files' names */
 
 /* The notes, as the zip's IMPORTANT.txt files have them */
-static const char *const note_title[2] = { "Read me", "Read me" };
+static const char *const note_title[2] = { "Read Me", "Read Me" };
 static const char *const note_text[2] = {
-    "Buddy boot-logos only have dark mode.\n\n"
-    "If Q2 is set to light mode or automatic, it will still display the dark variant of the boot-logo with "
-    "the selected buddy overlaid. This is normal behavior.",
+    "Buddy boot logos only have dark mode.\n\n"
+    "If Q2 is set to light mode or automatic, it will still display the dark variant of the boot logo with "
+    "the selected buddy overlaid.",
     "IMPORTANT:\n\n"
     "For the best experience some settings need to be manually changed in Settings > System > Display > "
     "Lock Screen.\n\n"
     "- Lock Screen: Set to ON\n- Show Time: Set to OFF\n- Layout: Default\n\n"
-    "You may need to go to Settings > System > Display > Lock Screen, scroll down to Custom Lock Screen and "
-    "manually pick the new buddy wallpaper.\n\n"
-    "Only 5 custom lock screens can be used at a time, so the buddy-lockscreen.jpg file may need "
-    "to delete files within the \"lockscreenimage\" folder at the top of the card for it to work properly. "
-    "This is expected behavior.",
+    "For the initial set up, it's required to go to Settings > System > Display > Lock Screen, scroll down to "
+    "Custom Lock Screen and manually select the new Buddy wallpaper to activate it. Subsequent Buddy changes "
+    "will overwrite the same file, so it automatically changes with the Buddies.\n\n"
+    "Only 5 custom lock screens are allowed, so the buddy-lockscreen.jpg file may need to delete a file in "
+    "lockscreenimage folder, for it to work properly.",
 };
 
 enum { PG_NONE, PG_MAIN, PG_TEXT, PG_GALLERY };
 enum { R_MASTER, R_SELECT, R_BOOT, R_BOOTINFO, R_LOCK, R_LOCKINFO, PG_ROWS };
-static const char *const row_label[PG_ROWS] = { "Buddy Sets", "Select Buddy", "Set Boot Logo", "Read me", "Set Lock Screen", "Read me" };
+static const char *const row_label[PG_ROWS] = { "Buddy Sets", "Select Buddy", "Set Boot Logo", "Read Me", "Set Lock Screen", "Read Me" };
 static const int row_switch[PG_ROWS] = { 1, 0, 1, 0, 1, 0 }; /* a switch, else a row with an arrow */
 
 #define MENU6_ROWS 6 /* Continue, Colour, Tamagotchi, Pet, Buddy Sets, Quit */
@@ -52,6 +52,8 @@ static struct {
     int note, scroll, ty, sc0, moved; /* the text page: which, its first line, a drag */
     int gsel, gdown;                /* the gallery's pick, the cell a touch went down on, plus 1 */
     float dlg_t;                    /* seconds left of the lock screen's toast */
+    int has_accent;                 /* Minimal's accent, when the firmware hands it over */
+    col accent_env;
     float wheel, toast_t;
     int on, boot, lock, cur, dirty; /* the switches, the buddy applied (-1 none), settings to keep */
     char toast[64], fdir[200], sdroot[200];
@@ -193,7 +195,7 @@ static void toast(const char *s) {
 /* Buddy i's sheet as buddy.png (and shown now), its boot-logo and its lock screen, as parts say */
 static void coll_apply(buddy *b, int i, int parts) {
     char s[230], d[230];
-    int miss = 0, fail = 0, r, lock_ok = 0;
+    int miss = 0, fail = 0, r;
     if (parts & A_SHEET) {
         fs_mkdir(cl.fdir);
         r = fs_copy(pj(s, cl.fdir, "collection/buddies/", bud_names[i], ".png"), sheet_path);
@@ -214,38 +216,39 @@ static void coll_apply(buddy *b, int i, int parts) {
         fs_mkdir(pj(d, cl.sdroot, "lockscreenimage", "", ""));
         lock_prune(pj(d, cl.sdroot, "lockscreenimage/", "", ""));
         r = fs_copy(pj(s, cl.fdir, "collection/lock-screens/", bud_names[i], ".jpg"), pj(d, cl.sdroot, "lockscreenimage/buddy-lockscreen.jpg", "", ""));
-        miss += r == 1, fail += r == 2, lock_ok = !r;
+        miss += r == 1, fail += r == 2;
     }
     if (miss) return toast("File missing");
     if (fail) return toast("Can't write to the card");
     put(put(cl.toast, "Applied: "), bud_names[i]);
     cl.toast_t = 2.4f;
-    if (lock_ok) cl.dlg_t = 4.0f; /* the Q2 still has to be told to use it */
 }
 static void coll_toggle(buddy *b, int row) {
     int *f = row == R_MASTER ? &cl.on : row == R_BOOT ? &cl.boot : &cl.lock;
     *f = !*f, cl.dirty = 1;
+    if (*f && row == R_LOCK) cl.dlg_t = 4.0f; /* the Q2 still has to be told to use the wallpaper */
     if (!*f) return;
     if (!cl.on) return toast("Turn on Buddy Sets");
     if (cl.cur < 0) return toast("Pick a buddy first");
     coll_apply(b, cl.cur, row == R_MASTER ? A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0) : row == R_BOOT ? A_BOOT : A_LOCK);
 }
 
-/* ---- the previews: PNGs, RGB or RGBA at 8 bits, up to 512 px, boxed down to THUMB, premultiplied ---- */
+/* ---- images: PNGs of RGB, RGBA, grey or indexed (8 bits, or 1 to 8 for grey and indexed), up to 512 px ---- */
 
-static unsigned thumbs[NBUD][THUMB * THUMB];
-static unsigned char thumb_ok[NBUD];
-static int thumbs_done;
-static const char *prev_load(const char *path, unsigned *out) {
+#define IMG_MAX 512
+static unsigned img_px[IMG_MAX * IMG_MAX]; /* the last one decoded, premultiplied */
+static int img_w, img_h;
+static const char *png_decode(const char *path) {
     static const unsigned char sig[8] = { 137, 'P', 'N', 'G', 13, 10, 26, 10 };
-    const char *bad = "preview is damaged";
+    const char *bad = "image is damaged";
     long n = fs_read_all(path, sheet_file, SHEET_MAX);
-    if (n < 0) return "preview is missing";
-    if (n >= SHEET_MAX) return "preview is too big";
+    if (n < 0) return "image is missing";
+    if (n >= SHEET_MAX) return "image is too big";
     for (int i = 0; i < 8; ++i)
-        if (n < 8 || sheet_file[i] != sig[i]) return "preview isn't a PNG";
+        if (n < 8 || sheet_file[i] != sig[i]) return "image isn't a PNG";
     unsigned char *p = sheet_file + 8, *e = sheet_file + n, *z = sheet_file;
-    int w = 0, h = 0, ch = 0;
+    unsigned pal[256] = { 0 };
+    int w = 0, h = 0, type = -1, depth = 8, ch = 1, npal = 0;
     for (;;) {
         if (e - p < 12 || be32(p) > (unsigned)(e - p - 12)) return bad;
         unsigned len = be32(p);
@@ -254,42 +257,103 @@ static const char *prev_load(const char *path, unsigned *out) {
         if (is4(t, "IHDR")) {
             if (len != 13) return bad;
             unsigned uw = be32(d), uh = be32(d + 4);
-            if (uw < 1 || uw > 512 || uh < 1 || uh > 512) return "preview is over 512 px";
-            if (d[8] != 8 || (d[9] != 2 && d[9] != 6) || d[12]) return "preview must be 8-bit RGB, not interlaced";
-            w = (int)uw, h = (int)uh, ch = d[9] == 2 ? 3 : 4;
-        } else if (!ch) return bad; /* IHDR comes first */
+            if (uw < 1 || uw > IMG_MAX || uh < 1 || uh > IMG_MAX) return "image is over 512 px";
+            depth = d[8], type = d[9], ch = type == 2 ? 3 : type == 4 ? 2 : type == 6 ? 4 : 1;
+            if (type == 1 || type == 5 || type > 6 || d[12]) return "image must not be interlaced";
+            if (depth != 8 && (ch != 1 || (depth != 1 && depth != 2 && depth != 4))) return "image must be 8-bit";
+            w = (int)uw, h = (int)uh;
+            if (type == 0)
+                for (int i = 0; i < 1 << depth; ++i) pal[i] = 0xff000000u | (unsigned)(i * 255 / ((1 << depth) - 1)) * 0x10101u;
+        } else if (type < 0) return bad; /* IHDR comes first */
+        else if (is4(t, "PLTE") && type == 3 && len <= 768 && len % 3 == 0)
+            for (npal = 0; npal < (int)len / 3; ++npal)
+                pal[npal] = 0xff000000u | (unsigned)d[npal * 3] << 16 | (unsigned)d[npal * 3 + 1] << 8 | d[npal * 3 + 2];
+        else if (is4(t, "tRNS") && type == 3)
+            for (unsigned i = 0; i < len && i < 256; ++i) pal[i] = (pal[i] & 0xffffff) | (unsigned)d[i] << 24;
         else if (is4(t, "IDAT"))
             for (unsigned i = 0; i < len; ++i) *z++ = d[i];
         else if (is4(t, "IEND")) break;
     }
-    long row = 1 + (long)w * ch;
+    if (type == 3 && !npal) return bad;
+    int bpp = depth == 8 ? ch : 1;
+    long row = 1 + ((long)w * ch * depth + 7) / 8;
     if (zinflate(sheet_file, z - sheet_file, sheet_raw, (long)h * row)) return bad;
-    for (int y = 0; y < h; ++y) { /* each row's filter undone */
+    for (int y = 0; y < h; ++y) { /* each row's filter undone, then onto img_px premultiplied */
         unsigned char *r = sheet_raw + y * row + 1, *up = y ? r - row : 0, f = r[-1];
         if (f > 4) return bad;
         for (long i = 0; i < row - 1; ++i) {
-            int a = i >= ch ? r[i - ch] : 0, bb = up ? up[i] : 0, c = up && i >= ch ? up[i - ch] : 0;
+            int a = i >= bpp ? r[i - bpp] : 0, bb = up ? up[i] : 0, c = up && i >= bpp ? up[i - bpp] : 0;
             int pa = __builtin_abs(bb - c), pb = __builtin_abs(a - c), pc = __builtin_abs(a + bb - 2 * c);
             r[i] = (unsigned char)(r[i] + (f == 1 ? a : f == 2 ? bb : f == 3 ? (a + bb) / 2 :
                                           f == 4 ? (pa <= pb && pa <= pc ? a : pb <= pc ? bb : c) : 0));
         }
+        for (int x = 0; x < w; ++x) {
+            const unsigned char *q = r + x * ch;
+            unsigned c = ch == 1 ? pal[(r[x * depth / 8] >> (8 - depth - x * depth % 8)) & ((1 << depth) - 1)]
+                                 : (type & 4 ? q[ch - 1] : 255u) << 24 | (unsigned)q[0] << 16 |
+                                       (unsigned)q[type & 2 ? 1 : 0] << 8 | q[type & 2 ? 2 : 0];
+            unsigned a = c >> 24;
+            img_px[y * w + x] = a << 24 | ((c >> 16 & 255) * a + 127) / 255 << 16 | ((c >> 8 & 255) * a + 127) / 255 << 8 |
+                                ((c & 255) * a + 127) / 255;
+        }
     }
-    for (int ty = 0; ty < THUMB; ++ty)
-        for (int tx = 0; tx < THUMB; ++tx) {
-            int x0 = tx * w / THUMB, x1 = (tx + 1) * w / THUMB, y0 = ty * h / THUMB, y1 = (ty + 1) * h / THUMB;
+    img_w = w, img_h = h;
+    return 0;
+}
+/* the image decoded last, boxed down (or up) to n x n, premultiplied */
+static void img_scale(unsigned *out, int n) {
+    for (int ty = 0; ty < n; ++ty)
+        for (int tx = 0; tx < n; ++tx) {
+            int x0 = tx * img_w / n, x1 = (tx + 1) * img_w / n, y0 = ty * img_h / n, y1 = (ty + 1) * img_h / n;
             if (x1 <= x0) x1 = x0 + 1;
             if (y1 <= y0) y1 = y0 + 1;
-            unsigned sum[3] = { 0, 0, 0 }, asum = 0, cnt = 0;
+            unsigned sum[4] = { 0, 0, 0, 0 }, cnt = 0;
             for (int y = y0; y < y1; ++y)
                 for (int x = x0; x < x1; ++x, ++cnt) {
-                    const unsigned char *q = sheet_raw + (long)y * row + 1 + (long)x * ch;
-                    unsigned a = ch == 4 ? q[3] : 255u;
-                    for (int k = 0; k < 3; ++k) sum[k] += q[k] * a / 255;
-                    asum += a;
+                    unsigned p = img_px[y * img_w + x];
+                    sum[0] += p >> 24, sum[1] += p >> 16 & 255, sum[2] += p >> 8 & 255, sum[3] += p & 255;
                 }
-            out[ty * THUMB + tx] = asum / cnt << 24 | sum[0] / cnt << 16 | sum[1] / cnt << 8 | sum[2] / cnt;
+            out[ty * n + tx] = sum[0] / cnt << 24 | sum[1] / cnt << 16 | sum[2] / cnt << 8 | sum[3] / cnt;
         }
-    return 0;
+}
+static unsigned thumbs[NBUD][THUMB * THUMB];
+static unsigned char thumb_ok[NBUD];
+static int thumbs_done;
+static const char *prev_load(const char *path, unsigned *out) {
+    const char *why = png_decode(path);
+    if (!why) img_scale(out, THUMB);
+    return why;
+}
+
+/* ---- the poop: collection/poop.png, 32 x 32 with a clear background, over the toy's own while Buddy Sets
+ * has a custom buddy showing ---- */
+
+#define POOP 32
+static unsigned poop_px[POOP * POOP];
+static int poop_state; /* 0 not tried, 1 loaded, 2 none */
+static int poop_ready(void) {
+    if (!poop_state) {
+        char p[230];
+        poop_state = png_decode(pj(p, cl.fdir, "collection/poop.png", "", "")) ? 2 : 1;
+        if (poop_state == 1) img_scale(poop_px, POOP);
+    }
+    return poop_state == 1;
+}
+static int poops_mine(const buddy *b) { /* its poops are ours to draw: Buddy Sets on, a custom buddy, no pop-up over them */
+    return cl.on && b->showing == CHOICE_CUSTOM && b->on_pet && !b->stats && !b->tm.gone && b->tm.poops > 0 && poop_ready();
+}
+static void draw_poops(const buddy *b, unsigned *fb) { /* where draw_pet_under puts them */
+    for (int i = 0; i < b->tm.poops; ++i) {
+        int x0 = (i < 2 ? 48 + i * 36 : 327 - (i - 2) * 36) - POOP / 2, y0 = 244 - POOP / 2;
+        for (int y = 0; y < POOP; ++y)
+            for (int x = 0; x < POOP; ++x) {
+                unsigned p = poop_px[y * POOP + x];
+                float a = (float)(p >> 24) * (1 / 255.0f);
+                if (a <= 0) continue;
+                col u = unpack(p);
+                blend(&fb[(y0 + y) * W + x0 + x], C(u.r / a, u.g / a, u.b / a), a);
+            }
+    }
 }
 
 /* ---- the text page: a note, wrapped to the screen ---- */
@@ -341,6 +405,7 @@ static pcol page_cols(const palette *P) { /* Q2 Pod's pop-up colours, else Buddy
         c.accent = pop.style == POP_CLASSIC ? pop.band[POP_ROW / 2] : pop.pick;
     } else
         c.bg = C(.07f, .07f, .07f), c.text = C(.667f, .667f, .667f), c.accent = c.ontext = P->glow;
+    if (pop.style == POP_MINIMAL && cl.has_accent) c.accent = cl.accent_env; /* Minimal's pick is its dot, not its accent */
     c.soft = cmix(c.bg, c.text, 0.55f);
     return c;
 }
@@ -522,8 +587,9 @@ static void draw_menu6(const buddy *b, unsigned *fb) {
 /* The lock screen's reminder, as the App Store's "... is ready" is shown: Q2 Pod leaves the toast stock's, a small dark
  * rounded box in the middle of the screen with white text, no title and no button, that goes by itself. */
 static int maxi(int a, int b) { return a > b ? a : b; }
-static void draw_reminder(unsigned *fb) {
-    int w = 0, n = wl_cnt, lh = LINE_H;
+static void draw_reminder(unsigned *fb, const pcol *c) {
+    int w = 0, n, lh = LINE_H;
+    int light = c->bg.r * .3f + c->bg.g * .59f + c->bg.b * .11f > 0.5f; /* Light Mode: a pale box with dark ink */
     wrap_text(DIALOG_TEXT, MENU_W - 56);
     n = wl_cnt;
     for (int i = 0; i < n; ++i) {
@@ -534,31 +600,36 @@ static void draw_reminder(unsigned *fb) {
         w = maxi(w, text_w(ln));
     }
     int bw = w + 36, bh = n * lh + 24, x = (W - bw) / 2, y = (H - bh) / 2;
-    col fill = C(.10f, .10f, .10f), edge = C(.28f, .28f, .28f), white = C(1, 1, 1);
-    rrect(fb, x - 1, y - 1, bw + 2, bh + 2, 15, &edge, 1, 0.92f);
-    rrect(fb, x, y, bw, bh, 14, &fill, 1, 0.92f);
+    col fill = light ? C(.97f, .97f, .97f) : C(.10f, .10f, .10f), edge = light ? C(.70f, .70f, .70f) : C(.28f, .28f, .28f);
+    col ink = light ? C(.08f, .08f, .08f) : C(1, 1, 1);
+    rrect(fb, x - 1, y - 1, bw + 2, bh + 2, 15, &edge, 1, 0.95f);
+    rrect(fb, x, y, bw, bh, 14, &fill, 1, 0.95f);
     for (int i = 0; i < n; ++i) {
         char ln[64];
         int k = wl_n[i] < 63 ? wl_n[i] : 63;
         for (int j = 0; j < k; ++j) ln[j] = DIALOG_TEXT[wl_a[i] + j];
         ln[k] = 0;
-        text(fb, (W - text_w(ln)) / 2, y + 12 + i * lh, ln, white);
+        text(fb, (W - text_w(ln)) / 2, y + 12 + i * lh, ln, ink);
     }
 }
 static void coll_render(const buddy *b, unsigned *fb) {
     if (!cl.page) {
-        if (!b->menu) return render(b, fb);
-        ((buddy *)b)->menu = 0; /* the scene under the menu, without draw_menu's five rows */
+        buddy *m = (buddy *)b; /* render is const: the menu and the poops are ours to hold back for one call */
+        int menu = b->menu, mine = poops_mine(b), poops = b->tm.poops;
+        if (mine) m->tm.poops = 0;
+        m->menu = 0; /* the scene under the menu, without draw_menu's five rows */
         render(b, fb);
-        ((buddy *)b)->menu = 1;
-        return draw_menu6(b, fb);
+        m->menu = menu, m->tm.poops = poops;
+        if (mine) draw_poops(b, fb);
+        if (menu) draw_menu6(b, fb);
+        return;
     }
     pcol c = page_cols(&pals[b->pal]);
     if (cl.page == PG_MAIN) draw_main(b, fb, &c);
     else if (cl.page == PG_TEXT) draw_text(b, fb, &c);
     else draw_gallery(b, fb, &c);
     draw_toast(fb, &c);
-    if (cl.dlg_t > 0) draw_reminder(fb);
+    if (cl.dlg_t > 0) draw_reminder(fb, &c);
 }
 
 /* ---- input ---- */
@@ -698,6 +769,17 @@ static void coll_input(buddy *b, const char *s) {
     }
     if (cl.page) page_input(b, kind, what, x, y);
     else menu6_input(b, kind, what, x, y);
+}
+/* Q2_POPUP's value, for the one field Q2 Pod's Minimal doesn't carry in its six: a seventh colour after them, the
+ * accent, when the firmware sends it (the colours pop_read took, ignoring what follows) */
+static void coll_pop_extra(const char *s) {
+    col skip;
+    cl.has_accent = 0;
+    if (!s || pop.style != POP_MINIMAL) return;
+    while (*s && *s != ' ') ++s;
+    for (int i = 0; i < 6; ++i)
+        if (!(s = hex_col(s, &skip))) return;
+    cl.has_accent = hex_col(s, &cl.accent_env) != 0;
 }
 static void coll_step(float dt) {
     if (cl.toast_t > 0) cl.toast_t -= dt;
