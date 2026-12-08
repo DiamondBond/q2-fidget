@@ -1,0 +1,22 @@
+q2theme 1
+name Buddy Theme
+version 1
+base minimal
+accent #d82b61
+color bg #fcb3be
+homeart 8 jj
+page home_page
+text btn_playing Pink Noise
+text btn_localmusic Boutique
+text btn_coverflow Sparkle Spin
+text btn_folder Cute Files
+text btn_stream Kawaii FM
+text btn_settings Don't touch!
+page saverscreen_page
+hide view_timeinfo
+hide clock_time
+hide clock_date
+hide label_battery
+hide img_battery
+hide img_slide
+end

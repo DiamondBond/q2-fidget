@@ -1,0 +1,22 @@
+q2theme 1
+name Buddy Theme
+version 1
+base minimal
+accent #027edc
+color bg #eadfe6
+homeart 8 jj
+page home_page
+text btn_playing BEEP Boop
+text btn_localmusic Mainframe
+text btn_coverflow Albumulator
+text btn_folder Data Bits
+text btn_stream The Cloud
+text btn_settings Tweak.exe
+page saverscreen_page
+hide view_timeinfo
+hide clock_time
+hide clock_date
+hide label_battery
+hide img_battery
+hide img_slide
+end

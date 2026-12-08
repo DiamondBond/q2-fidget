@@ -1,0 +1,22 @@
+q2theme 1
+name Buddy Theme
+version 1
+base minimal
+accent #2d0e00
+color bg #ffa34d
+homeart 8 jj
+page home_page
+text btn_playing Jungle Jams
+text btn_localmusic Big Cat Den
+text btn_coverflow Crazy Discz
+text btn_folder Archive This
+text btn_stream Wild Signals
+text btn_settings Tiger Tuning
+page saverscreen_page
+hide view_timeinfo
+hide clock_time
+hide clock_date
+hide label_battery
+hide img_battery
+hide img_slide
+end
