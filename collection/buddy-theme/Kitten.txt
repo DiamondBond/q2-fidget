@@ -14,9 +14,5 @@ text btn_stream Meow-Fi
 text btn_settings Pawrameters
 page saverscreen_page
 hide view_timeinfo
-hide clock_time
-hide clock_date
-hide label_battery
-hide img_battery
 hide img_slide
 end
