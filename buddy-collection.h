@@ -41,7 +41,7 @@ static const char *const note_text[3] = {
 
 enum { PG_NONE, PG_MAIN, PG_TEXT, PG_GALLERY };
 enum { R_MASTER, R_SELECT, R_BOOT, R_BOOTINFO, R_LOCK, R_LOCKINFO, R_THEME, R_THEMEINFO, PG_ROWS };
-static const char *const row_label[PG_ROWS] = { "Buddy Sets", "Select Buddy:", "Set Boot Logo", "Read Me", "Set Lock Screen", "Read Me", "Set Theme", "Read Me" };
+static const char *const row_label[PG_ROWS] = { "Buddy Sets", "Select Buddy", "Set Boot Logo", "Read Me", "Set Lock Screen", "Read Me", "Set Theme", "Read Me" };
 static const int row_switch[PG_ROWS] = { 1, 0, 1, 0, 1, 0, 1, 0 }; /* a switch, else a row with an arrow */
 
 #define MENU6_ROWS 6 /* Continue, Colour, Tamagotchi, Pet, Buddy Sets, Quit */
@@ -140,11 +140,6 @@ static int keep_own(const char *dst, const char *own, const char *dir, const cha
     return sc(SYS_rename, (long)dst, (long)own, 0, 0, 0, 0) != 0;
 }
 /* The files in dir that aren't ours (buddy-lockscreen.jpg): folders, sidecars (._*) and . .. left out */
-/* Preserve the original home image once; never replace the backup on later Buddy changes. */
-static int keep_first_backup(const char *dst, const char *backup) {
-    if (fs_size(dst) < 0 || fs_size(backup) >= 0) return 0;
-    return sc(SYS_rename, (long)dst, (long)backup, 0, 0, 0, 0) != 0;
-}
 static int lock_others(const char *dir) {
     int n = 0;
     long fd = sc(SYS_open, (long)dir, O_CLOEXEC | O_DIRECTORY_, 0, 0, 0, 0);
@@ -198,9 +193,10 @@ static void toast(const char *s) {
 #define A_BOOT 2
 #define A_LOCK 4
 #define A_THEME 8
-/* Buddy i's sheet as buddy.png (and shown now), its boot-logo and its lock screen, as parts say.
+/* Buddy i's sheet as buddy.png (and shown now), its boot-logo, its lock screen and its theme with its home picture,
+ * as parts say.
  * Whether the sheet part, if asked, was copied */
-static int coll_apply(buddy *b, int i, int parts, int theme_notice) {
+static int coll_apply(buddy *b, int i, int parts) {
     char s[230], d[230], o[230];
     int miss = 0, fail = 0, full = 0, ok = 1, r;
     if (parts & A_SHEET) {
@@ -242,20 +238,15 @@ static int coll_apply(buddy *b, int i, int parts, int theme_notice) {
         r = fs_copy(pj(s, cl.fdir, "collection/buddy-theme/", bud_names[i], ".txt"), theme_file);
         miss += r == 1, fail += r == 2;
         pj(image_file, cl.sdroot, "Q2Pod/images/art01.jpg", "", "");
-        r = fs_size(pj(s, cl.fdir, "collection/images/", bud_names[i], ".jpg")) < 0 ? 1 :
-            keep_first_backup(image_file, pj(o, cl.sdroot, "Q2Pod/images/art01-old.jpg", "", "")) ? 2 :
-            fs_copy(s, image_file);
+        r = keep_own(image_file, pj(o, cl.sdroot, "Q2Pod/images/art01-own.jpg", "", ""), "collection/images/", ".jpg") ? 2 :
+            fs_copy(pj(s, cl.fdir, "collection/images/", bud_names[i], ".jpg"), image_file);
         miss += r == 1, fail += r == 2;
     }
     if (miss) toast("File missing");
     else if (fail) toast("Can't write to the card");
     else if (full) toast("Lock screens are full: remove one");
-    else if ((parts & A_THEME) && theme_notice) {
-        toast("Pick it in Theme settings");
-        cl.toast_t = 6.0f;
-    }
-    else if (parts == A_LOCK) { /* the Q2 still has to be told to use the wallpaper */
-        toast("Pick it in Lock Screen settings");
+    else if (parts == A_LOCK || parts == A_THEME) { /* the Q2 still has to be told to use the wallpaper or theme */
+        toast(parts == A_LOCK ? "Pick it in Lock Screen settings" : "Pick it in Theme settings");
         cl.toast_t = 6.0f;
     } else {
         put(put(cl.toast, "Applied: "), bud_names[i]);
@@ -269,7 +260,7 @@ static void coll_toggle(buddy *b, int row) {
     if (!*f) return;
     if (!cl.on) return toast("Turn on Buddy Sets");
     if (cl.cur < 0) return toast("Pick a buddy first");
-    coll_apply(b, cl.cur, row == R_MASTER ? A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0) | (cl.theme ? A_THEME : 0) : row == R_BOOT ? A_BOOT : row == R_LOCK ? A_LOCK : A_THEME, row == R_THEME);
+    coll_apply(b, cl.cur, row == R_MASTER ? A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0) | (cl.theme ? A_THEME : 0) : row == R_BOOT ? A_BOOT : row == R_LOCK ? A_LOCK : A_THEME);
 }
 
 /* ---- images: PNGs of RGB, RGBA, grey or indexed (8 bits, or 1 to 8 for grey and indexed), up to 512 px ---- */
@@ -514,7 +505,15 @@ static void page_head(unsigned *fb, const pcol *c, const palette *P, const char 
         }
     unsigned line = pack(pop.style ? pop.frame : c->soft);
     for (int x = 0; x < W; ++x) fb[(PG_HEAD - 1) * W + x] = line;
-    pop_text(fb, (W - pop_w(title)) / 2, (PG_HEAD - FONT_H) / 2, title, pop.style ? pop.title : P->glow);
+    if (pop.style == POP_MODERN) { /* as its pages: a back arrow, then the title */
+        for (int y = 0; y < PG_HEAD; ++y)
+            for (int x = 22; x < 46; ++x) {
+                float fx = (float)x + 0.5f - 34, fy = (float)y + 0.5f - (float)(PG_HEAD - 1) / 2;
+                blend(&fb[y * W + x], pop.title, sat(0.5f - (minf(seg(fx, fy, 3, -7, -3, 0), seg(fx, fy, -3, 0, 3, 7)) - 1.4f)));
+            }
+        pop_text(fb, 56, (PG_HEAD - FONT_H) / 2, title, pop.title);
+    } else
+        pop_text(fb, (W - pop_w(title)) / 2, (PG_HEAD - FONT_H) / 2, title, pop.style ? pop.title : P->glow);
 }
 static void draw_toast(unsigned *fb, const pcol *c) { /* over the title's strip, so no row is hidden */
     if (cl.toast_t <= 0) return;
@@ -677,7 +676,7 @@ static void gallery_open(void) {
 }
 static void gallery_pick(buddy *b) {
     if (!cl.on) return toast("Turn on Buddy Sets");
-    if (coll_apply(b, cl.gsel, A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0) | (cl.theme ? A_THEME : 0), 0)) cl.cur = cl.gsel, cl.dirty = 1;
+    if (coll_apply(b, cl.gsel, A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0) | (cl.theme ? A_THEME : 0))) cl.cur = cl.gsel, cl.dirty = 1;
 }
 static void main_activate(buddy *b, int row) {
     if (row_switch[row]) coll_toggle(b, row);
