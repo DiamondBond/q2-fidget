@@ -152,3 +152,8 @@ The program, its folder and this repo keep the name `q2-fidget`: the App Store t
 repo's name, and a new one would leave existing installs behind.
 
 The menu's font is Liberation Sans Bold, under the SIL Open Font License 1.1.
+
+The Buddy Sets art is by [rafaelxaugusto](https://github.com/rafaelxaugusto), made with Copilot's image generation
+and edited in Photoshop. `Poop.png`, `Meal.png`, `Snack.png` and a few of the buddies' accessories (a flame, beads,
+wings, a bow, a scarf and a sweat drop) are from Microsoft's [Fluent Emoji](https://github.com/microsoft/fluentui-emoji),
+some reworked: Copyright (c) Microsoft Corporation, under the MIT License.
