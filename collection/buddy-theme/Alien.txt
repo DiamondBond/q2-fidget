@@ -1,0 +1,18 @@
+q2theme 1
+name Buddy Theme
+version 1
+base minimal
+accent #6c53bb
+color bg #3a18a4
+homeart 8 jj
+page home_page
+text btn_playing Sound Probe
+text btn_localmusic Nebulibrary
+text btn_coverflow Swirly tings
+text btn_folder Data Pod
+text btn_stream Transmission
+text btn_settings Zorp Config
+page saverscreen_page
+hide view_timeinfo
+hide img_slide
+end

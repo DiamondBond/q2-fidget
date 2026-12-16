@@ -60,16 +60,19 @@ The menu's **Buddy Sets** row opens a page with nine buddies to pick from. Turn 
 | --- | --- |
 | Select Buddy | The buddy's sheet as `.fidget/buddy.png`, and **Pet: Custom** shows it |
 | Set Boot Logo | The buddy's boot logo as `Q2Pod/boot/boot-logo.jpg` on the card |
-| Set Lock Screen | The buddy's lock screen as `lockscreenimage/buddy-lockscreen.jpg` on the card |
+| Set Theme | The buddy's theme as `Q2Pod/themes/buddy-theme/theme.txt`, with `Q2Pod/images/art01.jpg` on the card |
 
-The first time, your own `buddy.png` is kept as `.fidget/buddy-own.png` and your own boot logo as
-`Q2Pod/boot/boot-logo-own.jpg`. Only that first one is kept: a `buddy.png` you paint later is replaced by the
-next pick. Nothing in `lockscreenimage` is ever deleted: the Q2 takes 5 lock screens, so
-with 5 of yours already there, remove one first.
+The first time, your own `buddy.png` is kept as `.fidget/buddy-own.png`, your own boot logo as
+`Q2Pod/boot/boot-logo-own.jpg`, your own theme home image as `Q2Pod/images/art01-old.jpg`. Only that first one is kept: 
+a `buddy.png` you paint later is replaced by the next pick. Nothing in `lockscreenimage` is ever deleted: 
+the Q2 takes 5 lock screens, so with 5 of yours already there, remove one first.
 
 Turning a switch Off only stops later copies; the picture stays where it is. To get yours back, delete the
 picture, or rename the `-own` file back. The boot logo shows from the next power-on after the card is mounted. The
-lock screen needs a one-time pick in Settings > System > Display > Lock Screen, at Custom Lock Screen.
+lock screen needs a one-time pick in Settings > System > Display > Lock Screen, at Custom Lock Screen. Themes need to be 
+picked every time, if it was already applied and the selected Buddy changed, then it needs to first apply another theme, 
+then the Buddy Theme must be picked again to show the changes. Pick the Buddy Theme in in Settings > System > Display > 
+Appearance > Theme, at Buddy Theme.
 
 With Buddy Sets on and **Pet: Custom** showing, the pet's poop, meal and snack are drawn from
 `.fidget/collection/Poop.png`, `Meal.png` and `Snack.png`.

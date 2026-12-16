@@ -1,6 +1,6 @@
 /* Buddy Sets (q2-fidget): a menu row under Pet that opens full-screen pages, in the look of Q2 Pod's own
  * settings lists, to pick one of the collection's buddies and, if wanted, give the Q2 its boot-logo and lock
- * screen. Included by buddy-collection.c after fidget.c, whose statics it uses; device build only.
+ * screen and Buddy Theme. Included by buddy-collection.c after fidget.c, whose statics it uses; device build only.
  *
  * On the card (the .fidget folder's collection/ comes from this repo's collection/, see build.sh):
  *   .fidget/collection/buddies/NAME.png       the 1344 x 384 sheet, copied to .fidget/buddy.png (a file of your own
@@ -8,20 +8,21 @@
  *   .fidget/collection/previews/NAME.png      what the gallery shows
  *   .fidget/collection/boot-logos/NAME.jpg    copied to Q2Pod/boot/boot-logo.jpg
  *   .fidget/collection/lock-screens/NAME.jpg  copied to lockscreenimage/buddy-lockscreen.jpg
+ *   .fidget/collection/buddy-theme/NAME.txt   copied to Q2Pod/themes/buddy-theme/theme.txt
+ *   .fidget/collection/images/NAME.jpg        copied to Q2Pod/images/art01.jpg
  *   .fidget/collection/Poop.png, Meal.png, Snack.png  the pet's poop and food, Buddy Sets on and Pet: Custom
- *   .fidget/collection.cfg                    the switches and the pick, 4 bytes
+ *   .fidget/collection.cfg                    the switches and the pick, 5 bytes
  * The card's root is the folder above .fidget. */
 
 #define NBUD 9
 static const char *const bud_names[NBUD] = { "Alien", "Bear", "Blossom", "Capy", "Dino", "Kitten", "Lion", "Robot", "Tiger" }; /* shown, and the files' names */
 
 /* The notes, as the zip's IMPORTANT.txt files have them */
-static const char *const note_title[2] = { "Read Me", "Read Me" };
-static const char *const note_text[2] = {
+static const char *const note_title[3] = { "Read Me", "Read Me", "Read Me" };
+static const char *const note_text[3] = {
     "Buddy boot logos only have dark mode.\n\n"
     "If Q2 is set to light mode or automatic, it will still display the dark variant of the boot logo with "
     "the selected buddy overlaid.",
-    "IMPORTANT:\n\n"
     "For the best experience some settings need to be manually changed in Settings > System > Display > "
     "Lock Screen.\n\n"
     "- Lock Screen: Set to ON\n- Show Time: Set to OFF\n- Layout: Default\n\n"
@@ -30,16 +31,22 @@ static const char *const note_text[2] = {
     "will overwrite the same file, so it automatically changes with the Buddies.\n\n"
     "Only 5 custom lock screens are allowed. If 5 are already in the lockscreenimage folder, remove one "
     "first: Buddy never deletes your files, and skips the lock screen until there is room.",
+    "Buddy Themes are built over the Minimal theme base. They add a splash of color, rename the home menu rows "
+    "with quirky names based on the Buddy personality, and show a buddy image alternating with Album Art every "
+    "8 seconds.\n\n"
+    "To activate a Buddy Theme, go to Settings > System > Display > Appearance > Theme, scroll down to "
+    "Buddy Theme and manually select it.\n\n"
+    "When changing Buddy later, select a different theme first, then reapply Buddy Theme.",
 };
 
 enum { PG_NONE, PG_MAIN, PG_TEXT, PG_GALLERY };
-enum { R_MASTER, R_SELECT, R_BOOT, R_BOOTINFO, R_LOCK, R_LOCKINFO, PG_ROWS };
-static const char *const row_label[PG_ROWS] = { "Buddy Sets", "Select Buddy", "Set Boot Logo", "Read Me", "Set Lock Screen", "Read Me" };
-static const int row_switch[PG_ROWS] = { 1, 0, 1, 0, 1, 0 }; /* a switch, else a row with an arrow */
+enum { R_MASTER, R_SELECT, R_BOOT, R_BOOTINFO, R_LOCK, R_LOCKINFO, R_THEME, R_THEMEINFO, PG_ROWS };
+static const char *const row_label[PG_ROWS] = { "Buddy Sets", "Select Buddy:", "Set Boot Logo", "Read Me", "Set Lock Screen", "Read Me", "Set Theme", "Read Me" };
+static const int row_switch[PG_ROWS] = { 1, 0, 1, 0, 1, 0, 1, 0 }; /* a switch, else a row with an arrow */
 
 #define MENU6_ROWS 6 /* Continue, Colour, Tamagotchi, Pet, Buddy Sets, Quit */
 #define PG_HEAD 36   /* the title's strip, then PG_ROWS rows of PG_ROW: 316 of the 320 */
-#define PG_ROW 40
+#define PG_ROW 35
 #define PG_X 50      /* clear of the glass's rounded corners */
 #define LINE_H (FONT_H + 6)
 #define THUMB 84     /* a preview, drawn this square, in a cell of CELL_G */
@@ -55,7 +62,7 @@ static struct {
     int has_accent;                 /* Minimal's accent, read from the Q2's config */
     col accent_env;
     float wheel, toast_t;
-    int on, boot, lock, cur, dirty; /* the switches, the buddy applied (-1 none), settings to keep */
+    int on, boot, lock, cur, theme, dirty; /* the switches, the buddy applied (-1 none), settings to keep */
     char toast[64], fdir[200], sdroot[200];
 } cl = { .cur = -1 };
 
@@ -133,6 +140,11 @@ static int keep_own(const char *dst, const char *own, const char *dir, const cha
     return sc(SYS_rename, (long)dst, (long)own, 0, 0, 0, 0) != 0;
 }
 /* The files in dir that aren't ours (buddy-lockscreen.jpg): folders, sidecars (._*) and . .. left out */
+/* Preserve the original home image once; never replace the backup on later Buddy changes. */
+static int keep_first_backup(const char *dst, const char *backup) {
+    if (fs_size(dst) < 0 || fs_size(backup) >= 0) return 0;
+    return sc(SYS_rename, (long)dst, (long)backup, 0, 0, 0, 0) != 0;
+}
 static int lock_others(const char *dir) {
     int n = 0;
     long fd = sc(SYS_open, (long)dir, O_CLOEXEC | O_DIRECTORY_, 0, 0, 0, 0);
@@ -163,16 +175,17 @@ static void coll_paths(void) {
     if (!cl.sdroot[0]) put(cl.sdroot, "/mnt/mmc/");
 }
 static void coll_load(void) {
-    char p[220], c[4] = { 0, 0, 0, 0 };
-    long n = fs_read_all(pj(p, cl.fdir, "collection.cfg", "", ""), (unsigned char *)c, 4);
-    if (n != 4) return;
+    char p[220], c[5] = { 0, 0, 0, 0, 0 };
+    long n = fs_read_all(pj(p, cl.fdir, "collection.cfg", "", ""), (unsigned char *)c, 5);
+    if (n < 4) return;
     cl.on = c[0] == '1', cl.boot = c[1] == '1', cl.lock = c[2] == '1';
     cl.cur = c[3] >= '0' && c[3] < '0' + NBUD ? c[3] - '0' : -1;
+    cl.theme = n >= 5 && c[4] == '1'; /* existing four-byte settings remain valid */
 }
 static void coll_save(void) {
-    char p[220], c[4] = { (char)('0' + cl.on), (char)('0' + cl.boot), (char)('0' + cl.lock), cl.cur >= 0 ? (char)('0' + cl.cur) : '-' };
+    char p[220], c[5] = { (char)('0' + cl.on), (char)('0' + cl.boot), (char)('0' + cl.lock), cl.cur >= 0 ? (char)('0' + cl.cur) : '-', (char)('0' + cl.theme) };
     long fd = sc(SYS_open, (long)pj(p, cl.fdir, "collection.cfg", "", ""), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644, 0, 0, 0);
-    if (fd >= 0) sc(SYS_write, fd, (long)c, 4, 0, 0, 0), sc(SYS_close, fd, 0, 0, 0, 0, 0);
+    if (fd >= 0) sc(SYS_write, fd, (long)c, 5, 0, 0, 0), sc(SYS_close, fd, 0, 0, 0, 0, 0);
 }
 
 /* ---- applying a buddy ---- */
@@ -184,9 +197,10 @@ static void toast(const char *s) {
 #define A_SHEET 1
 #define A_BOOT 2
 #define A_LOCK 4
+#define A_THEME 8
 /* Buddy i's sheet as buddy.png (and shown now), its boot-logo and its lock screen, as parts say.
  * Whether the sheet part, if asked, was copied */
-static int coll_apply(buddy *b, int i, int parts) {
+static int coll_apply(buddy *b, int i, int parts, int theme_notice) {
     char s[230], d[230], o[230];
     int miss = 0, fail = 0, full = 0, ok = 1, r;
     if (parts & A_SHEET) {
@@ -218,9 +232,28 @@ static int coll_apply(buddy *b, int i, int parts) {
             miss += r == 1, fail += r == 2;
         }
     }
+    if (parts & A_THEME) {
+        char theme_file[230], image_file[230];
+        fs_mkdir(pj(d, cl.sdroot, "Q2Pod", "", ""));
+        fs_mkdir(pj(d, cl.sdroot, "Q2Pod/themes", "", ""));
+        fs_mkdir(pj(d, cl.sdroot, "Q2Pod/themes/buddy-theme", "", ""));
+        fs_mkdir(pj(d, cl.sdroot, "Q2Pod/images", "", ""));
+        pj(theme_file, cl.sdroot, "Q2Pod/themes/buddy-theme/theme.txt", "", "");
+        r = fs_copy(pj(s, cl.fdir, "collection/buddy-theme/", bud_names[i], ".txt"), theme_file);
+        miss += r == 1, fail += r == 2;
+        pj(image_file, cl.sdroot, "Q2Pod/images/art01.jpg", "", "");
+        r = fs_size(pj(s, cl.fdir, "collection/images/", bud_names[i], ".jpg")) < 0 ? 1 :
+            keep_first_backup(image_file, pj(o, cl.sdroot, "Q2Pod/images/art01-old.jpg", "", "")) ? 2 :
+            fs_copy(s, image_file);
+        miss += r == 1, fail += r == 2;
+    }
     if (miss) toast("File missing");
     else if (fail) toast("Can't write to the card");
     else if (full) toast("Lock screens are full: remove one");
+    else if ((parts & A_THEME) && theme_notice) {
+        toast("Pick it in Theme settings");
+        cl.toast_t = 6.0f;
+    }
     else if (parts == A_LOCK) { /* the Q2 still has to be told to use the wallpaper */
         toast("Pick it in Lock Screen settings");
         cl.toast_t = 6.0f;
@@ -231,12 +264,12 @@ static int coll_apply(buddy *b, int i, int parts) {
     return ok;
 }
 static void coll_toggle(buddy *b, int row) {
-    int *f = row == R_MASTER ? &cl.on : row == R_BOOT ? &cl.boot : &cl.lock;
+    int *f = row == R_MASTER ? &cl.on : row == R_BOOT ? &cl.boot : row == R_LOCK ? &cl.lock : &cl.theme;
     *f = !*f, cl.dirty = 1;
     if (!*f) return;
     if (!cl.on) return toast("Turn on Buddy Sets");
     if (cl.cur < 0) return toast("Pick a buddy first");
-    coll_apply(b, cl.cur, row == R_MASTER ? A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0) : row == R_BOOT ? A_BOOT : A_LOCK);
+    coll_apply(b, cl.cur, row == R_MASTER ? A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0) | (cl.theme ? A_THEME : 0) : row == R_BOOT ? A_BOOT : row == R_LOCK ? A_LOCK : A_THEME, row == R_THEME);
 }
 
 /* ---- images: PNGs of RGB, RGBA, grey or indexed (8 bits, or 1 to 8 for grey and indexed), up to 512 px ---- */
@@ -481,15 +514,7 @@ static void page_head(unsigned *fb, const pcol *c, const palette *P, const char 
         }
     unsigned line = pack(pop.style ? pop.frame : c->soft);
     for (int x = 0; x < W; ++x) fb[(PG_HEAD - 1) * W + x] = line;
-    if (pop.style == POP_MODERN) { /* as its pages: a back arrow, then the title */
-        for (int y = 0; y < PG_HEAD; ++y)
-            for (int x = 22; x < 46; ++x) {
-                float fx = (float)x + 0.5f - 34, fy = (float)y + 0.5f - (float)(PG_HEAD - 1) / 2;
-                blend(&fb[y * W + x], pop.title, sat(0.5f - (minf(seg(fx, fy, 3, -7, -3, 0), seg(fx, fy, -3, 0, 3, 7)) - 1.4f)));
-            }
-        pop_text(fb, 56, (PG_HEAD - FONT_H) / 2, title, pop.title);
-    } else
-        pop_text(fb, (W - pop_w(title)) / 2, (PG_HEAD - FONT_H) / 2, title, pop.style ? pop.title : P->glow);
+    pop_text(fb, (W - pop_w(title)) / 2, (PG_HEAD - FONT_H) / 2, title, pop.style ? pop.title : P->glow);
 }
 static void draw_toast(unsigned *fb, const pcol *c) { /* over the title's strip, so no row is hidden */
     if (cl.toast_t <= 0) return;
@@ -505,7 +530,7 @@ static void draw_main(const buddy *b, unsigned *fb, const pcol *c) {
     for (int i = 0; i < PG_ROWS; ++i) {
         int ry = PG_HEAD + i * PG_ROW, sel = i == cl.sel, cy = ry + PG_ROW / 2;
         col ink = sel ? c->ontext : c->text;
-        int lx = pg_x(), info = i == R_BOOTINFO || i == R_LOCKINFO;
+        int lx = pg_x(), info = i == R_BOOTINFO || i == R_LOCKINFO || i == R_THEMEINFO;
         if (sel) page_hilite(fb, c, ry);
         if (info) { /* Read me: the information sign before it, greyed */
             ink = sel ? cmix(c->ontext, c->accent, 0.35f) : c->soft;
@@ -513,15 +538,15 @@ static void draw_main(const buddy *b, unsigned *fb, const pcol *c) {
             pop_text(fb, lx + 26, ry + (PG_ROW - FONT_H) / 2, row_label[i], ink);
         } else
             pop_text(fb, lx, ry + (PG_ROW - FONT_H) / 2, row_label[i], ink);
-        if (row_switch[i]) draw_switch(fb, c, W - 26 - SW_W, cy, i == R_MASTER ? cl.on : i == R_BOOT ? cl.boot : cl.lock, sel);
+        if (row_switch[i]) draw_switch(fb, c, W - 26 - SW_W, cy, i == R_MASTER ? cl.on : i == R_BOOT ? cl.boot : i == R_LOCK ? cl.lock : cl.theme, sel);
         else {
-            if (pop.style != POP_CLASSIC || sel) chevron(fb, W - PG_X - 4, cy, ink); /* Classic's arrow shows on the chosen row only */
+            if (i != R_SELECT && (pop.style != POP_CLASSIC || sel)) chevron(fb, W - PG_X - 4, cy, ink); /* Classic's arrow shows on the chosen row only */
             if (i == R_SELECT) {
                 char v[24];
                 if (cl.cur >= 0) put(v, bud_names[cl.cur]);
                 else put(v, "None");
-                int end = pop.style == POP_CLASSIC && !sel ? W - 25 : W - PG_X - 20; /* beside the arrow, or at the edge where Classic has none */
-                text(fb, end - text_w(v), ry + (PG_ROW - FONT_H) / 2, v, sel ? c->ontext : c->soft);
+                int x = W - PG_X - text_w(v); /* right-aligned, clear of the screen edge */
+                text(fb, x, ry + (PG_ROW - FONT_H) / 2, v, sel ? c->ontext : c->soft);
             }
         }
     }
@@ -652,12 +677,12 @@ static void gallery_open(void) {
 }
 static void gallery_pick(buddy *b) {
     if (!cl.on) return toast("Turn on Buddy Sets");
-    if (coll_apply(b, cl.gsel, A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0))) cl.cur = cl.gsel, cl.dirty = 1;
+    if (coll_apply(b, cl.gsel, A_SHEET | (cl.boot ? A_BOOT : 0) | (cl.lock ? A_LOCK : 0) | (cl.theme ? A_THEME : 0), 0)) cl.cur = cl.gsel, cl.dirty = 1;
 }
 static void main_activate(buddy *b, int row) {
     if (row_switch[row]) coll_toggle(b, row);
     else if (row == R_SELECT) gallery_open();
-    else text_open(row == R_BOOTINFO ? 0 : 1);
+    else text_open(row == R_BOOTINFO ? 0 : row == R_LOCKINFO ? 1 : 2);
 }
 static int wheel_steps(int x) { /* whole steps of the wheel, clockwise (down) positive */
     int n = 0;
@@ -763,13 +788,15 @@ static void coll_input(buddy *b, const char *s) {
     if (cl.page) page_input(b, kind, what, x, y);
     else menu6_input(b, kind, what, x, y);
 }
-/* Minimal's accent. Q2_POPUP's six colours carry Modern's (its pick is the bar) but not Minimal's, whose pick is the dot,
- * black or white: its switches take the accent's light tone (patch/offsets.inc ACCENTS, third column), and the accent
- * is the stock config.ini's IPOD / MINIMAL_ACCENT, a decimal in that table's order (missing: Graphite, the default) */
+/* Minimal's accent. Read the same active card-theme copy as Q2 Pod:
+ * the selected installed theme's .pick copy takes precedence over the Theme Studio copy.
+ * If neither active theme defines an accent, use Minimal's configured preset. */
 static const char *config_ini = "/mnt/data/config.ini";
+static const char *card_theme = "/mnt/data/q2pod-theme";
+static const char *picked_theme = "/mnt/data/q2pod-theme.pick";
 static const unsigned accent_light[11] = { 0x6e6e6e, 0xeb2f56, 0x30929b, 0x9a8446, 0x447cdd, 0xcb681e,
                                            0x9d4f7a, 0x6e6e6e, 0x778e4c, 0x447cdd, 0xc96396 };
-static int ci_eq(const char *s, const char *w, int n) { /* s starts with w, either case */
+static int ci_eq(const char *s, const char *w, int n) {
     for (int i = 0; i < n; ++i) {
         char a = s[i], b = w[i];
         if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
@@ -778,27 +805,73 @@ static int ci_eq(const char *s, const char *w, int n) { /* s starts with w, eith
     }
     return 1;
 }
+static int hex_digit(char c) {
+    return c >= '0' && c <= '9' ? c - '0' :
+           c >= 'a' && c <= 'f' ? c - 'a' + 10 :
+           c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+/* Read the accent from Q2 Pod's active theme copy, accepting LF and CRLF. */
+static int coll_card_theme_accent(col *out) {
+    long n = fs_read_all(picked_theme, copybuf, COPY_CHUNK - 1);
+    if (n <= 0) n = fs_read_all(card_theme, copybuf, COPY_CHUNK - 1);
+    if (n <= 0) return 0;
+    copybuf[n] = 0;
+    for (const char *p = (const char *)copybuf; *p;) {
+        const char *e = p;
+        while (*e && *e != '\n') ++e;
+        const char *last = e;
+        if (last > p && last[-1] == '\r') --last;
+        if (last - p == 14 && p[0] == 'a' && p[1] == 'c' && p[2] == 'c' && p[3] == 'e' &&
+            p[4] == 'n' && p[5] == 't' && p[6] == ' ' && p[7] == '#') {
+            unsigned rgb = 0;
+            int valid = 1;
+            for (int i = 8; i < 14; ++i) {
+                int h = hex_digit(p[i]);
+                if (h < 0) valid = 0;
+                else rgb = (rgb << 4) | (unsigned)h;
+            }
+            if (valid) { *out = unpack(rgb); return 1; }
+        }
+        p = *e ? e + 1 : e;
+    }
+    return 0;
+}
 static void coll_minimal_accent(void) {
     cl.has_accent = 0;
     if (pop.style != POP_MINIMAL) return;
+    if (coll_card_theme_accent(&cl.accent_env)) {
+        cl.has_accent = 1;
+        return;
+    }
     long n = fs_read_all(config_ini, copybuf, COPY_CHUNK - 1);
-    int in = 0, val = 0;
+    int in = 0, val = -1;
     if (n > 0) {
         copybuf[n] = 0;
         for (const char *p = (const char *)copybuf; *p;) {
             const char *e = p, *q = p;
             while (*e && *e != '\n') ++e;
-            while (q < e && (*q == ' ' || *q == '\t')) ++q;
+            while (q < e && (*q == ' ' || *q == '\t' || *q == '\r')) ++q;
             if (*q == '[') in = ci_eq(q + 1, "ipod]", 5);
-            else if (in && e - q > 14 && ci_eq(q, "minimal_accent", 14)) {
+            else if (in && e - q >= 14 && ci_eq(q, "minimal_accent", 14) &&
+                     (q + 14 == e || q[14] == ' ' || q[14] == '\t' || q[14] == '=')) {
                 const char *v = q + 14;
-                while (v < e && (*v == ' ' || *v == '\t' || *v == '=')) ++v;
-                for (val = 0; v < e && *v >= '0' && *v <= '9'; ++v) val = val * 10 + (*v - '0');
+                while (v < e && (*v == ' ' || *v == '\t')) ++v;
+                if (v < e && *v == '=') ++v;
+                while (v < e && (*v == ' ' || *v == '\t')) ++v;
+                int parsed = 0, digits = 0;
+                while (v < e && *v >= '0' && *v <= '9') {
+                    if (parsed > 100) { digits = 0; break; }
+                    parsed = parsed * 10 + (*v++ - '0');
+                    digits = 1;
+                }
+                if (digits && parsed < 11) val = parsed;
             }
             p = *e ? e + 1 : e;
         }
     }
-    if (val >= 0 && val < 11) cl.accent_env = unpack(accent_light[val]), cl.has_accent = 1;
+    if (val < 0) val = 0; /* Q2 Pod defaults to Graphite */
+    cl.accent_env = unpack(accent_light[val]);
+    cl.has_accent = 1;
 }
 static void coll_step(float dt) {
     if (cl.toast_t > 0) cl.toast_t -= dt;
