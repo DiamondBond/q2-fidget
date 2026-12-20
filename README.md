@@ -6,6 +6,9 @@ Install it from **System settings â†’ App Store** and it shows up in **Library â
 The [mini-guide](https://github.com/DiamondBond/q2-fidget/raw/main/docs/guide/Buddy-Mini-Guide.pdf) (PDF)
 shows how to use it, and how to paint your own buddy step by step.
 
+After Q2 Pod moves Buddy, use `.q2/apps/fidget/` for the files listed under `.fidget/` below.
+Boot logos, themes and Home pictures then use `.q2/` in place of `Q2Pod/`.
+
 | To | Do this |
 | --- | --- |
 | Make it giggle | Tap its tummy |

@@ -12,7 +12,7 @@
  *   .fidget/collection/images/NAME.jpg        copied to Q2Pod/images/art01.jpg
  *   .fidget/collection/Poop.png, Meal.png, Snack.png  the pet's poop and food, Buddy Sets on and Pet: Custom
  *   .fidget/collection.cfg                    the switches and the pick, 5 bytes
- * The card's root is the folder above .fidget. */
+ * On newer firmware .q2/apps/fidget/ holds the same files and .q2/ replaces Q2Pod/. */
 
 #define NBUD 9
 static const char *const bud_names[NBUD] = { "Alien", "Bear", "Blossom", "Capy", "Dino", "Kitten", "Lion", "Robot", "Tiger" }; /* shown, and the files' names */
@@ -63,7 +63,7 @@ static struct {
     col accent_env;
     float wheel, toast_t;
     int on, boot, lock, cur, theme, dirty; /* the switches, the buddy applied (-1 none), settings to keep */
-    char toast[64], fdir[200], sdroot[200];
+    char toast[64], fdir[200], sdroot[200], pod[210];
 } cl = { .cur = -1 };
 
 /* ---- the card ---- */
@@ -160,14 +160,20 @@ static int lock_others(const char *dir) {
 /* ---- what's kept, and where ---- */
 
 static void coll_paths(void) {
-    char *e = put(cl.fdir, state_path); /* ".../.fidget/state" */
+    char *e = put(cl.fdir, state_path);
     while (e > cl.fdir && e[-1] != '/') --e;
     *e = 0;
-    char *s = put(cl.sdroot, cl.fdir); /* the folder above .fidget */
-    if (s > cl.sdroot) --s;
-    while (s > cl.sdroot && s[-1] != '/') --s;
+    char *s = put(cl.sdroot, cl.fdir);
+    static const char nested[] = ".q2/apps/fidget/";
+    int moved = s - cl.sdroot >= (int)sizeof nested - 1 && same(s - (sizeof nested - 1), nested);
+    if (moved) s -= sizeof nested - 1;
+    else {
+        if (s > cl.sdroot) --s;
+        while (s > cl.sdroot && s[-1] != '/') --s;
+    }
     *s = 0;
     if (!cl.sdroot[0]) put(cl.sdroot, "/mnt/mmc/");
+    put(put(cl.pod, cl.sdroot), moved ? ".q2" : "Q2Pod");
 }
 static void coll_load(void) {
     char p[220], c[5] = { 0, 0, 0, 0, 0 };
@@ -211,10 +217,10 @@ static int coll_apply(buddy *b, int i, int parts) {
         }
     }
     if (parts & A_BOOT) {
-        fs_mkdir(pj(d, cl.sdroot, "Q2Pod", "", ""));
-        fs_mkdir(pj(d, cl.sdroot, "Q2Pod/boot", "", ""));
-        pj(d, cl.sdroot, "Q2Pod/boot/boot-logo.jpg", "", "");
-        r = keep_own(d, pj(o, cl.sdroot, "Q2Pod/boot/boot-logo-own.jpg", "", ""), "collection/boot-logos/", ".jpg") ? 2 :
+        fs_mkdir(cl.pod);
+        fs_mkdir(pj(d, cl.pod, "/boot", "", ""));
+        pj(d, cl.pod, "/boot/boot-logo.jpg", "", "");
+        r = keep_own(d, pj(o, cl.pod, "/boot/boot-logo-own.jpg", "", ""), "collection/boot-logos/", ".jpg") ? 2 :
             fs_copy(pj(s, cl.fdir, "collection/boot-logos/", bud_names[i], ".jpg"), d);
         miss += r == 1, fail += r == 2;
     }
@@ -230,15 +236,15 @@ static int coll_apply(buddy *b, int i, int parts) {
     }
     if (parts & A_THEME) {
         char theme_file[230], image_file[230];
-        fs_mkdir(pj(d, cl.sdroot, "Q2Pod", "", ""));
-        fs_mkdir(pj(d, cl.sdroot, "Q2Pod/themes", "", ""));
-        fs_mkdir(pj(d, cl.sdroot, "Q2Pod/themes/buddy-theme", "", ""));
-        fs_mkdir(pj(d, cl.sdroot, "Q2Pod/images", "", ""));
-        pj(theme_file, cl.sdroot, "Q2Pod/themes/buddy-theme/theme.txt", "", "");
+        fs_mkdir(cl.pod);
+        fs_mkdir(pj(d, cl.pod, "/themes", "", ""));
+        fs_mkdir(pj(d, cl.pod, "/themes/buddy-theme", "", ""));
+        fs_mkdir(pj(d, cl.pod, "/images", "", ""));
+        pj(theme_file, cl.pod, "/themes/buddy-theme/theme.txt", "", "");
         r = fs_copy(pj(s, cl.fdir, "collection/buddy-theme/", bud_names[i], ".txt"), theme_file);
         miss += r == 1, fail += r == 2;
-        pj(image_file, cl.sdroot, "Q2Pod/images/art01.jpg", "", "");
-        r = keep_own(image_file, pj(o, cl.sdroot, "Q2Pod/images/art01-own.jpg", "", ""), "collection/images/", ".jpg") ? 2 :
+        pj(image_file, cl.pod, "/images/art01.jpg", "", "");
+        r = keep_own(image_file, pj(o, cl.pod, "/images/art01-own.jpg", "", ""), "collection/images/", ".jpg") ? 2 :
             fs_copy(pj(s, cl.fdir, "collection/images/", bud_names[i], ".jpg"), image_file);
         miss += r == 1, fail += r == 2;
     }
